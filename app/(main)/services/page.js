@@ -1,1 +1,3 @@
-import Link from "next/link";import Shell from "../editorial-shell";import {servicesData} from "../../data";export const metadata={title:"Services | Decor's Digital"};export default function Page(){return <Shell label="Our expertise" title="Good thinking. Great execution." description="Strategy, design and technology for brands ready to move forward."><section className="dd-section"><div className="dd-wrap">{servicesData.map((s,i)=><article className="dd-split dd-service" key={s.id}><img src={s.image} alt="" loading="lazy" style={{width:"100%",aspectRatio:"16/10",objectFit:"cover"}}/><div><span className="dd-kicker">0{i+1}</span><h2>{s.name}</h2><p>{s.description}</p><Link className="dd-textlink" href="/contact">Discuss your project ↗</Link></div></article>)}</div></section></Shell>}
+import {Services} from "../reference-inner";
+
+export default function Page(){return <Services/>;}
