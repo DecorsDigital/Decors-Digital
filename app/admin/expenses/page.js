@@ -6,6 +6,7 @@ import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import FinanceWorkspace from "./FinanceWorkspace";
+import { CategoryDialog, CategoryManager, ControlIcon, DeleteDialog, TransactionDialog } from "./FinanceControls";
 import "./finance.css";
 
 // Register Chart.js components
@@ -704,7 +705,7 @@ export default function FinancialManagementPage() {
       body: tableData,
       theme: "grid",
       headStyles: {
-        fillColor: [255, 0, 0],
+        fillColor: [28, 28, 28],
         textColor: [255, 255, 255],
         fontStyle: "bold",
       },
@@ -751,7 +752,7 @@ export default function FinancialManagementPage() {
       body: tableData,
       theme: "grid",
       headStyles: {
-        fillColor: [255, 0, 0],
+        fillColor: [28, 28, 28],
         textColor: [255, 255, 255],
         fontStyle: "bold",
       },
@@ -822,7 +823,7 @@ export default function FinancialManagementPage() {
         body: expenseData,
         theme: "grid",
         headStyles: {
-          fillColor: [255, 0, 0],
+          fillColor: [28, 28, 28],
           textColor: [255, 255, 255],
           fontStyle: "bold",
         },
@@ -866,7 +867,7 @@ export default function FinancialManagementPage() {
         body: incomeData,
         theme: "grid",
         headStyles: {
-          fillColor: [255, 0, 0],
+          fillColor: [28, 28, 28],
           textColor: [255, 255, 255],
           fontStyle: "bold",
         },
@@ -913,11 +914,12 @@ export default function FinancialManagementPage() {
     document.body.style.overflow = "hidden";
     const focusTimer = setTimeout(() => {
       const dialogs = document.querySelectorAll(".finance-root [role='dialog']");
-      dialogs[dialogs.length - 1]?.querySelector("input, select, button")?.focus();
+      const dialog = document.querySelector("[data-fin-confirm]") || dialogs[dialogs.length - 1];
+      if (dialog) (dialog.querySelector("input:not([type='hidden']):not([type='radio'])") || dialog.querySelector(".fin-dialog-footer button") || dialog.querySelector(".fin-dialog-close"))?.focus();
     }, 0);
     const onKey = (event) => {
       const dialogs = document.querySelectorAll(".finance-root [role='dialog']");
-      const dialog = dialogs[dialogs.length - 1];
+      const dialog = document.querySelector("[data-fin-confirm]") || dialogs[dialogs.length - 1];
       if (!dialog) return;
       if (event.key === "Escape" && !mutationLock.current) {
         if (showDeleteConfirm) setShowDeleteConfirm(false);
@@ -927,7 +929,7 @@ export default function FinancialManagementPage() {
         else if (showCategoryListModal) setShowCategoryListModal(false);
       }
       if (event.key === "Tab") {
-        const focusable = [...dialog.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex='0']")];
+        const focusable = [...dialog.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]):not([aria-hidden='true']), textarea:not([disabled]), [tabindex='0']")].filter(el=>el.getClientRects().length>0 && el.tabIndex!==-1);
         const first = focusable[0], last = focusable[focusable.length-1];
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -980,848 +982,41 @@ export default function FinancialManagementPage() {
         onDeleteIncome={id=>showDeleteConfirmation("income",id)}
         error={fetchError} onRetry={fetchData}
       />
-      {/* Expense Form Modal */}
       {showExpenseForm && (
-        <div
-          className="modal show d-block"
-          role="dialog" aria-modal="true" aria-label="Finance form"
-          style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="modal-dialog">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">
-                  {editingExpense ? "Edit Expense" : "Add New Expense"}
-                </h5>
-                <button
-                  type="button"
-                  className="btn-close" aria-label="Close dialog"
-                  onClick={() => {
-                    setShowExpenseForm(false);
-                    setEditingExpense(null);
-                  }}
-                ></button>
-              </div>
-              <form onSubmit={handleExpenseSubmit}>
-                <div className="modal-body">
-                  {error && <div className="alert alert-danger">{error}</div>}
-                  <div className="mb-3">
-                    <label className="form-label">Date</label>
-                    <input
-                      type="date"
-                      className="form-control border rounded"
-                      value={expenseFormData.date || ""}
-                      onChange={(e) =>
-                        setExpenseFormData({
-                          ...expenseFormData,
-                          date: e.target.value,
-                        })
-                      }
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Category</label>
-                    <select
-                      className="form-select border rounded"
-                      value={expenseFormData.category || ""}
-                      onChange={(e) => {
-                        if (e.target.value === "create_custom") {
-                          setCategoryOrigin("expense");
-                          setNewSubcategory("");
-                          setShowExpenseForm(false);
-                          setShowCategoryModal(true);
-                          setCategoryFormData({
-                            type: "expense",
-                            name: "",
-                            subcategories: [],
-                          });
-                        } else {
-                          setExpenseFormData({
-                            ...expenseFormData,
-                            category: e.target.value,
-                            subcategory: "", // Reset subcategory when category changes
-                          });
-                        }
-                      }}
-                      required
-                      style={{ padding: "8px 12px" }}
-                    >
-                      <option value="">Select Category</option>
-                      {expenseCategories.map((category) => (
-                        <option key={category.name} value={category.name}>
-                          {category.name}
-                        </option>
-                      ))}
-                      <option
-                        value="create_custom"
-                        style={{ fontStyle: "italic" }}
-                      >
-                        + Create Custom Category
-                      </option>
-                    </select>
-                  </div>
-                  {expenseFormData.category &&
-                    getSubcategoriesForCategory(
-                      expenseFormData.category,
-                      "expense"
-                    ).length > 0 && (
-                      <div className="mb-3">
-                        <label className="form-label">Subcategory</label>
-                        <select
-                          className="form-select border rounded"
-                          value={expenseFormData.subcategory || ""}
-                          onChange={(e) =>
-                            setExpenseFormData({
-                              ...expenseFormData,
-                              subcategory: e.target.value,
-                            })
-                          }
-                          style={{ padding: "8px 12px" }}
-                        >
-                          <option value="">
-                            Select Subcategory (Optional)
-                          </option>
-                          {getSubcategoriesForCategory(
-                            expenseFormData.category,
-                            "expense"
-                          ).map((subcat) => (
-                            <option key={subcat} value={subcat}>
-                              {subcat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  <div className="mb-3">
-                    <label className="form-label">Company Name</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      value={expenseFormData.company || ""}
-                      onChange={(e) =>
-                        setExpenseFormData({
-                          ...expenseFormData,
-                          company: e.target.value,
-                        })
-                      }
-                      placeholder="e.g., ABC Company"
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Description</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      value={expenseFormData.description || ""}
-                      onChange={(e) =>
-                        setExpenseFormData({
-                          ...expenseFormData,
-                          description: e.target.value,
-                        })
-                      }
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Amount</label>
-                    <input
-                      type="number"
-                      className="form-control border rounded"
-                      value={expenseFormData.amount || ""}
-                      onChange={(e) =>
-                        setExpenseFormData({
-                          ...expenseFormData,
-                          amount: e.target.value,
-                        })
-                      }
-                      step="0.01"
-                      min="0"
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <div className="form-check">
-                      <input
-                        type="checkbox"
-                        className="form-check-input"
-                        id="expensePaidStatus"
-                        checked={!expenseFormData.isPaid}
-                        onChange={(e) =>
-                          setExpenseFormData({
-                            ...expenseFormData,
-                            isPaid: !e.target.checked,
-                          })
-                        }
-                      />
-                      <label
-                        className="form-check-label"
-                        htmlFor="expensePaidStatus"
-                      >
-                        Mark as Unpaid
-                      </label>
-                    </div>
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => {
-                      setShowExpenseForm(false);
-                      setEditingExpense(null);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={submitting} className="btn btn-danger">
-                    {editingExpense ? "Update" : "Add"} Expense
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
+        <TransactionDialog type="expense" editing={editingExpense} data={expenseFormData} onChange={setExpenseFormData}
+          categories={expenseCategories} subcategories={getSubcategoriesForCategory(expenseFormData.category,"expense")}
+          error={error} busy={submitting} onSubmit={handleExpenseSubmit}
+          onClose={()=>{setShowExpenseForm(false);setEditingExpense(null);setError("");}}
+          onCreateCategory={()=>{setCategoryOrigin("expense");setNewSubcategory("");setEditingCategory(null);setCategoryFormData({type:"expense",name:"",subcategories:[]});setShowExpenseForm(false);setShowCategoryModal(true);setError("");}}
+        />
       )}
-
-      {/* Income Form Modal */}
       {showIncomeForm && (
-        <div
-          className="modal show d-block"
-          role="dialog" aria-modal="true" aria-label="Finance form"
-          style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="modal-dialog">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">
-                  {editingIncome ? "Edit Income" : "Add New Income"}
-                </h5>
-                <button
-                  type="button"
-                  className="btn-close" aria-label="Close dialog"
-                  onClick={() => {
-                    setShowIncomeForm(false);
-                    setEditingIncome(null);
-                  }}
-                ></button>
-              </div>
-              <form onSubmit={handleIncomeSubmit}>
-                <div className="modal-body">
-                  {error && <div className="alert alert-danger">{error}</div>}
-                  <div className="mb-3">
-                    <label className="form-label">Date</label>
-                    <input
-                      type="date"
-                      className="form-control border rounded"
-                      value={incomeFormData.date || ""}
-                      onChange={(e) =>
-                        setIncomeFormData({
-                          ...incomeFormData,
-                          date: e.target.value,
-                        })
-                      }
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Category</label>
-                    <select
-                      className="form-select border rounded"
-                      value={incomeFormData.category || ""}
-                      onChange={(e) => {
-                        if (e.target.value === "create_custom") {
-                          setCategoryOrigin("income");
-                          setNewSubcategory("");
-                          setShowIncomeForm(false);
-                          setShowCategoryModal(true);
-                          setCategoryFormData({
-                            type: "income",
-                            name: "",
-                            subcategories: [],
-                          });
-                        } else {
-                          setIncomeFormData({
-                            ...incomeFormData,
-                            category: e.target.value,
-                            subcategory: "", // Reset subcategory when category changes
-                          });
-                        }
-                      }}
-                      required
-                      style={{ padding: "8px 12px" }}
-                    >
-                      <option value="">Select Category</option>
-                      {incomeCategories.map((category) => (
-                        <option key={category.name} value={category.name}>
-                          {category.name}
-                        </option>
-                      ))}
-                      <option
-                        value="create_custom"
-                        style={{ fontStyle: "italic" }}
-                      >
-                        + Create Custom Category
-                      </option>
-                    </select>
-                  </div>
-                  {incomeFormData.category &&
-                    getSubcategoriesForCategory(
-                      incomeFormData.category,
-                      "income"
-                    ).length > 0 && (
-                      <div className="mb-3">
-                        <label className="form-label">Subcategory</label>
-                        <select
-                          className="form-select border rounded"
-                          value={incomeFormData.subcategory || ""}
-                          onChange={(e) =>
-                            setIncomeFormData({
-                              ...incomeFormData,
-                              subcategory: e.target.value,
-                            })
-                          }
-                          style={{ padding: "8px 12px" }}
-                        >
-                          <option value="">
-                            Select Subcategory (Optional)
-                          </option>
-                          {getSubcategoriesForCategory(
-                            incomeFormData.category,
-                            "income"
-                          ).map((subcat) => (
-                            <option key={subcat} value={subcat}>
-                              {subcat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  <div className="mb-3">
-                    <label className="form-label">Company Name</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      value={incomeFormData.company || ""}
-                      onChange={(e) =>
-                        setIncomeFormData({
-                          ...incomeFormData,
-                          company: e.target.value,
-                        })
-                      }
-                      placeholder="e.g., ABC Company"
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Description</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      value={incomeFormData.description || ""}
-                      onChange={(e) =>
-                        setIncomeFormData({
-                          ...incomeFormData,
-                          description: e.target.value,
-                        })
-                      }
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <label className="form-label">Amount</label>
-                    <input
-                      type="number"
-                      className="form-control border rounded"
-                      value={incomeFormData.amount || ""}
-                      onChange={(e) =>
-                        setIncomeFormData({
-                          ...incomeFormData,
-                          amount: e.target.value,
-                        })
-                      }
-                      step="0.01"
-                      min="0"
-                      required
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="mb-3">
-                    <div className="form-check">
-                      <input
-                        type="checkbox"
-                        className="form-check-input"
-                        id="incomePaidStatus"
-                        checked={!incomeFormData.isPaid}
-                        onChange={(e) =>
-                          setIncomeFormData({
-                            ...incomeFormData,
-                            isPaid: !e.target.checked,
-                          })
-                        }
-                      />
-                      <label
-                        className="form-check-label"
-                        htmlFor="incomePaidStatus"
-                      >
-                        Mark as Unpaid
-                      </label>
-                    </div>
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => {
-                      setShowIncomeForm(false);
-                      setEditingIncome(null);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={submitting} className="btn btn-success">
-                    {editingIncome ? "Update" : "Add"} Income
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
+        <TransactionDialog type="income" editing={editingIncome} data={incomeFormData} onChange={setIncomeFormData}
+          categories={incomeCategories} subcategories={getSubcategoriesForCategory(incomeFormData.category,"income")}
+          error={error} busy={submitting} onSubmit={handleIncomeSubmit}
+          onClose={()=>{setShowIncomeForm(false);setEditingIncome(null);setError("");}}
+          onCreateCategory={()=>{setCategoryOrigin("income");setNewSubcategory("");setEditingCategory(null);setCategoryFormData({type:"income",name:"",subcategories:[]});setShowIncomeForm(false);setShowCategoryModal(true);setError("");}}
+        />
       )}
-
-      {/* Toast Notification */}
-      {toast.show && (
-        <div
-          className={`position-fixed top-0 end-0 m-3 p-3 rounded shadow-sm ${
-            toast.type === "success"
-              ? "bg-success text-white"
-              : "bg-danger text-white"
-          }`}
-          role={toast.type === "error" ? "alert" : "status"}
-          style={{ zIndex: 11000, minWidth: "min(300px, calc(100vw - 32px))" }}
-        >
-          <div className="d-flex align-items-center">
-            <i
-              className={`bi me-2 ${
-                toast.type === "success"
-                  ? "bi-check-circle"
-                  : "bi-exclamation-circle"
-              }`}
-            ></i>
-            <span>{toast.message}</span>
-            <button
-              type="button"
-              className="btn-close btn-close-white ms-auto"
-              onClick={() =>
-                setToast({ show: false, message: "", type: "success" })
-              }
-            ></button>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {showDeleteConfirm && (
-        <div
-          className="modal fade show"
-          role="dialog" aria-modal="true" aria-label="Confirm deletion"
-          style={{
-            display: "block",
-            zIndex: 9999,
-            position: "fixed",
-            top: 0,
-            left: 0,
-            width: "100%",
-            height: "100%",
-          }}
-        >
-          <div
-            className="modal-dialog modal-dialog-centered"
-            style={{ zIndex: 10000 }}
-          >
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">Confirm Delete</h5>
-                <button
-                  type="button"
-                  className="btn-close" aria-label="Close dialog"
-                  onClick={() => setShowDeleteConfirm(false)}
-                ></button>
-              </div>
-              <div className="modal-body">
-                <p>
-                  Are you sure you want to delete this{" "}
-                  {deleteItem.type}? This
-                  action cannot be undone.
-                </p>
-              </div>
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowDeleteConfirm(false)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  style={{
-                    position: "relative",
-                    zIndex: 10001,
-                    cursor: "pointer",
-                    pointerEvents: "auto",
-                  }}
-                  disabled={submitting}
-                  onClick={handleConfirmDelete}
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          </div>
-          <div
-            className="modal-backdrop fade show"
-            style={{
-              zIndex: 9998,
-              position: "fixed",
-              top: 0,
-              left: 0,
-              width: "100%",
-              height: "100%",
-              backgroundColor: "rgba(0, 0, 0, 0.5)",
-            }}
-            onClick={() => setShowDeleteConfirm(false)}
-          ></div>
-        </div>
-      )}
-
-      {/* Category Management Modal */}
       {showCategoryModal && (
-        <div
-          className="modal show d-block"
-          role="dialog" aria-modal="true" aria-label="Finance form"
-          style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="modal-dialog modal-lg">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">
-                  {editingCategory ? "Edit Category" : "Add New Category"}
-                </h5>
-                <button
-                  type="button"
-                  className="btn-close" aria-label="Close dialog"
-                  onClick={closeCategoryForm}
-                ></button>
-              </div>
-              <form onSubmit={handleCategorySubmit}>
-                <div className="modal-body">
-                  {error && <div className="alert alert-danger">{error}</div>}
-
-                  <div className="row">
-                    <div className="col-md-6">
-                      <div className="mb-3">
-                        <label className="form-label">Category Type</label>
-                        <select
-                          className="form-select border rounded"
-                          value={categoryFormData.type || "expense"}
-                          onChange={(e) =>
-                            setCategoryFormData({
-                              ...categoryFormData,
-                              type: e.target.value,
-                            })
-                          }
-                          disabled={categoryOrigin !== "list"}
-                          required
-                          style={{ padding: "8px 12px" }}
-                        >
-                          <option value="expense">Expense</option>
-                          <option value="income">Income</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div className="col-md-6">
-                      <div className="mb-3">
-                        <label className="form-label">Category Name</label>
-                        <input
-                          type="text"
-                          className="form-control border rounded"
-                          value={categoryFormData.name || ""}
-                          onChange={(e) =>
-                            setCategoryFormData({
-                              ...categoryFormData,
-                              name: e.target.value,
-                            })
-                          }
-                          required
-                          style={{ padding: "8px 12px" }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mb-3">
-                    <label className="form-label">Subcategories</label>
-                    <div className="d-flex gap-2 mb-2">
-                      <input
-                        type="text"
-                        className="form-control border rounded"
-                        placeholder="Add subcategory..."
-                        value={newSubcategory || ""}
-                        onChange={(e) => setNewSubcategory(e.target.value)}
-                        onKeyPress={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            addSubcategory();
-                          }
-                        }}
-                        style={{ padding: "8px 12px" }}
-                      />
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{
-                          color: "#000000",
-                          backgroundColor: "#ffffff",
-                          borderColor: "#000000",
-                        }}
-                        onMouseOver={(e) => {
-                          e.target.style.backgroundColor = "#f8f9fa";
-                          e.target.style.borderColor = "#000000";
-                        }}
-                        onMouseOut={(e) => {
-                          e.target.style.backgroundColor = "#ffffff";
-                          e.target.style.borderColor = "#000000";
-                        }}
-                        onClick={addSubcategory}
-                      >
-                        Add
-                      </button>
-                    </div>
-                    {categoryFormData.subcategories.length > 0 && (
-                      <div className="list-group">
-                        {categoryFormData.subcategories.map((subcat, index) => (
-                          <div
-                            key={index}
-                            className="list-group-item d-flex justify-content-between align-items-center"
-                          >
-                            {subcat}
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-danger"
-                              onClick={() => removeSubcategory(index)}
-                            >
-                              <i className="bi bi-trash"></i>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={closeCategoryForm}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={submitting} className="btn btn-primary">
-                    {editingCategory ? "Update" : "Add"} Category
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
+        <CategoryDialog editing={editingCategory} data={categoryFormData} onChange={setCategoryFormData} origin={categoryOrigin}
+          newSubcategory={newSubcategory} setNewSubcategory={setNewSubcategory} onAddSubcategory={addSubcategory}
+          onRemoveSubcategory={removeSubcategory} onSubmit={handleCategorySubmit} onClose={closeCategoryForm} error={error} busy={submitting}
+        />
       )}
-
-      {/* Category List Modal */}
       {showCategoryListModal && (
-        <div
-          className="modal show d-block"
-          role="dialog" aria-modal="true" aria-label="Finance form"
-          style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
-        >
-          <div className="modal-dialog modal-lg">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title" id="categoryListModalLabel">
-                  Manage Categories
-                </h5>
-                <button
-                  type="button"
-                  className="btn-close" aria-label="Close dialog"
-                  onClick={() => setShowCategoryListModal(false)}
-                ></button>
-              </div>
-              <div className="modal-body">
-                <div className="row">
-                  <div className="col-md-6">
-                    <h6>Expense Categories</h6>
-                    <div className="list-group">
-                      {categories
-                        .filter((cat) => cat.type === "expense")
-                        .map((category) => (
-                          <div
-                            key={category._id}
-                            className="list-group-item d-flex justify-content-between align-items-center"
-                          >
-                            <div>
-                              <strong>{category.name}</strong>
-                              {category.subcategories &&
-                                category.subcategories.length > 0 && (
-                                  <div className="small text-muted">
-                                    {category.subcategories.join(", ")}
-                                  </div>
-                                )}
-                            </div>
-                            <div className="btn-group">
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{
-                                  color: "#000000",
-                                  backgroundColor: "#ffffff",
-                                  borderColor: "#000000",
-                                }}
-                                onMouseOver={(e) => {
-                                  e.target.style.backgroundColor = "#f8f9fa";
-                                  e.target.style.borderColor = "#000000";
-                                }}
-                                onMouseOut={(e) => {
-                                  e.target.style.backgroundColor = "#ffffff";
-                                  e.target.style.borderColor = "#000000";
-                                }}
-                                aria-label={`Edit ${category.name}`}
-                                onClick={() => handleEditCategory(category)}
-                              >
-                                <i className="bi bi-pencil"></i>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-danger"
-                                aria-label={`Delete ${category.name}`}
-                                onClick={() =>
-                                  showDeleteConfirmation("category", category._id)
-                                }
-                              >
-                                <i className="bi bi-trash"></i>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                  <div className="col-md-6">
-                    <h6>Income Categories</h6>
-                    <div className="list-group">
-                      {categories
-                        .filter((cat) => cat.type === "income")
-                        .map((category) => (
-                          <div
-                            key={category._id}
-                            className="list-group-item d-flex justify-content-between align-items-center"
-                          >
-                            <div>
-                              <strong>{category.name}</strong>
-                              {category.subcategories &&
-                                category.subcategories.length > 0 && (
-                                  <div className="small text-muted">
-                                    {category.subcategories.join(", ")}
-                                  </div>
-                                )}
-                            </div>
-                            <div className="btn-group">
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{
-                                  color: "#000000",
-                                  backgroundColor: "#ffffff",
-                                  borderColor: "#000000",
-                                }}
-                                onMouseOver={(e) => {
-                                  e.target.style.backgroundColor = "#f8f9fa";
-                                  e.target.style.borderColor = "#000000";
-                                }}
-                                onMouseOut={(e) => {
-                                  e.target.style.backgroundColor = "#ffffff";
-                                  e.target.style.borderColor = "#000000";
-                                }}
-                                aria-label={`Edit ${category.name}`}
-                                onClick={() => handleEditCategory(category)}
-                              >
-                                <i className="bi bi-pencil"></i>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-danger"
-                                aria-label={`Delete ${category.name}`}
-                                onClick={() =>
-                                  showDeleteConfirmation("category", category._id)
-                                }
-                              >
-                                <i className="bi bi-trash"></i>
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn"
-                  style={{
-                    color: "#ffffff",
-                    backgroundColor: "#000000",
-                    borderColor: "#000000",
-                  }}
-                  onMouseOver={(e) => {
-                    e.target.style.backgroundColor = "#333333";
-                    e.target.style.borderColor = "#333333";
-                  }}
-                  onMouseOut={(e) => {
-                    e.target.style.backgroundColor = "#000000";
-                    e.target.style.borderColor = "#000000";
-                  }}
-                  onClick={() => {
-                    setShowCategoryListModal(false);
-                    setShowCategoryModal(true);
-                    setCategoryOrigin("list");
-                    setNewSubcategory("");
-                    setEditingCategory(null);
-                    setCategoryFormData({
-                      type: "expense",
-                      name: "",
-                      subcategories: [],
-                    });
-                  }}
-                >
-                  Add New Category
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowCategoryListModal(false)}
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
+        <CategoryManager categories={categories} onClose={()=>setShowCategoryListModal(false)}
+          onEdit={handleEditCategory} onDelete={id=>showDeleteConfirmation("category",id)}
+          onAdd={type=>{setShowCategoryListModal(false);setShowCategoryModal(true);setCategoryOrigin("list");setNewSubcategory("");setEditingCategory(null);setCategoryFormData({type,name:"",subcategories:[]});setError("");}}
+        />
+      )}
+      {showDeleteConfirm && (
+        <DeleteDialog type={deleteItem.type} busy={submitting} onClose={()=>setShowDeleteConfirm(false)} onConfirm={handleConfirmDelete}/>
+      )}
+      {toast.show && (
+        <div className="fin-toast" role={toast.type==="error"?"alert":"status"}>
+          <ControlIcon name={toast.type==="error"?"alert":"check"} size={20}/>
+          <span>{toast.message}</span><button type="button" aria-label="Dismiss notification" onClick={()=>setToast({show:false,message:"",type:"success"})}><ControlIcon name="close" size={17}/></button>
         </div>
       )}
     </div>
