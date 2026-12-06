@@ -1,1 +1,3 @@
-import Link from "next/link";import Shell from "../editorial-shell";import {blogData} from "../../data";export const metadata={title:"Insights | Decor's Digital"};export default function Page(){return <Shell label="Insights" title="Ideas worth sharing." description="Perspectives on creativity, marketing and digital experiences."><section className="dd-section"><div className="dd-wrap dd-work">{blogData.map(p=><Link key={p.id} href={"/blog/"+p.slug}><img src={p.image} alt="" loading="lazy"/><span className="dd-kicker">{p.date}</span><h3>{p.title} ↗</h3></Link>)}</div></section></Shell>}
+import {Blog} from "../reference-inner";
+
+export default function Page(){return <Blog/>;}
