@@ -1,1 +1,3 @@
-import Shell from "../editorial-shell";import {projectsData} from "../../data";export const metadata={title:"Work | Decor's Digital"};export default function Page(){return <Shell label="Portfolio" title="Work with purpose." description="Explore our creative and digital portfolio."><section className="dd-section"><div className="dd-wrap dd-work">{projectsData.map(p=><article key={p.id}><img src={p.image} alt={p.title} loading="lazy"/><h3>{p.title}</h3><p>{p.tags?.join(" / ")}</p></article>)}</div></section></Shell>}
+import {Projects} from "../reference-inner";
+
+export default function Page(){return <Projects/>;}
