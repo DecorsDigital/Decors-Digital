@@ -4,8 +4,9 @@ import { ArcElement, Chart as ChartJS, Legend, Tooltip } from "chart.js";
 import jsPDF from "jspdf";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { Pie } from "react-chartjs-2";
+import { useEffect, useRef, useState } from "react";
+import FinanceWorkspace from "./FinanceWorkspace";
+import "./finance.css";
 
 // Register Chart.js components
 ChartJS.register(ArcElement, Tooltip, Legend);
@@ -18,6 +19,10 @@ export default function FinancialManagementPage() {
   const [filteredExpenses, setFilteredExpenses] = useState([]);
   const [filteredIncome, setFilteredIncome] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState("");
+  const [hasLoadedRecords, setHasLoadedRecords] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const mutationLock = useRef(false);
   const [activeTab, setActiveTab] = useState("overview"); // overview, expenses, income
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [showIncomeForm, setShowIncomeForm] = useState(false);
@@ -61,6 +66,7 @@ export default function FinancialManagementPage() {
     subcategories: [],
   });
   const [newSubcategory, setNewSubcategory] = useState("");
+  const [categoryOrigin, setCategoryOrigin] = useState("list");
 
   // Toast notification helper
   const showToast = (message, type = "success") => {
@@ -78,16 +84,24 @@ export default function FinancialManagementPage() {
   };
 
   const handleConfirmDelete = async () => {
+    if (mutationLock.current) return;
+    mutationLock.current = true;
+    setSubmitting(true);
     try {
       if (deleteItem.type === "expense") {
         await handleDeleteExpense(deleteItem.id);
       } else if (deleteItem.type === "income") {
         await handleDeleteIncome(deleteItem.id);
+      } else if (deleteItem.type === "category") {
+        await handleDeleteCategory(deleteItem.id);
       }
       setShowDeleteConfirm(false);
       setDeleteItem({ type: "", id: "" });
     } catch (error) {
       console.error("Error in handleConfirmDelete:", error);
+    } finally {
+      mutationLock.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -99,7 +113,7 @@ export default function FinancialManagementPage() {
   const [selectedSubcategory, setSelectedSubcategory] = useState("");
   const [sortBy, setSortBy] = useState("date");
   const [sortOrder, setSortOrder] = useState("desc");
-  const [isFilterExpanded, setIsFilterExpanded] = useState(true);
+
 
   // Clear all filters function
   const clearAllFilters = () => {
@@ -146,13 +160,12 @@ export default function FinancialManagementPage() {
   ];
 
   const currentYear = new Date().getFullYear();
-  const years = [
-    { value: "", label: "All Years" },
-    ...Array.from({ length: 5 }, (_, i) => ({
-      value: (currentYear - i).toString(),
-      label: (currentYear - i).toString(),
-    })),
-  ];
+  const yearValues = new Set(Array.from({length: 5}, (_, i) => currentYear - i));
+  [...expenses, ...income].forEach(record => {
+    const year = new Date(record.date).getFullYear();
+    if (Number.isFinite(year)) yearValues.add(year);
+  });
+  const years = [{value: "", label: "All Years"}, ...[...yearValues].sort((a,b)=>b-a).map(year=>({value: String(year), label: String(year)}))];
 
   useEffect(() => {
     // Redirect to signin if not authenticated
@@ -181,39 +194,26 @@ export default function FinancialManagementPage() {
   ]);
 
   const fetchData = async () => {
+    setFetchError("");
     try {
-      const [expensesResponse, incomeResponse, categoriesResponse] =
-        await Promise.all([
-          fetch("/api/admin/expenses"),
-          fetch("/api/admin/income"),
-          fetch("/api/admin/categories"),
-        ]);
-
-      if (expensesResponse.ok) {
-        const expensesData = await expensesResponse.json();
-        setExpenses(expensesData.expenses);
-      } else if (expensesResponse.status === 401) {
+      const responses = await Promise.all([
+        fetch("/api/admin/expenses", {cache: "no-store"}),
+        fetch("/api/admin/income", {cache: "no-store"}),
+        fetch("/api/admin/categories", {cache: "no-store"}),
+      ]);
+      if (responses.some(response => response.status === 401)) {
         router.push("/admin/auth/signin");
         return;
       }
-
-      if (incomeResponse.ok) {
-        const incomeData = await incomeResponse.json();
-        setIncome(incomeData.income);
-      } else if (incomeResponse.status === 401) {
-        router.push("/admin/auth/signin");
-        return;
-      }
-
-      if (categoriesResponse.ok) {
-        const categoriesData = await categoriesResponse.json();
-        setCategories(categoriesData.categories);
-      } else if (categoriesResponse.status === 401) {
-        router.push("/admin/auth/signin");
-        return;
-      }
+      if (responses.some(response => !response.ok)) throw new Error("Could not load all finance records.");
+      const [expensesData, incomeData, categoriesData] = await Promise.all(responses.map(response => response.json()));
+      if (!Array.isArray(expensesData.expenses) || !Array.isArray(incomeData.income) || !Array.isArray(categoriesData.categories)) throw new Error("Unexpected data format.");
+      setExpenses(expensesData.expenses);
+      setIncome(incomeData.income);
+      setCategories(categoriesData.categories);
+      setHasLoadedRecords(true);
     } catch (error) {
-      setError("Failed to fetch data");
+      setFetchError("Could not refresh the finance records. Please retry; existing records have not been changed.");
     } finally {
       setLoading(false);
     }
@@ -223,14 +223,12 @@ export default function FinancialManagementPage() {
     let filteredExp = [...expenses];
     let filteredInc = [...income];
 
-    // Search filter
-    if (searchTerm) {
-      filteredExp = filteredExp.filter((expense) =>
-        expense.description.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-      filteredInc = filteredInc.filter((income) =>
-        income.description.toLowerCase().includes(searchTerm.toLowerCase())
-      );
+    // Search across descriptions, companies and category names.
+    const query = searchTerm.trim().toLowerCase();
+    if (query) {
+      const matches = record => [record.description, record.company, record.category, record.subcategory].some(value => String(value ?? "").toLowerCase().includes(query));
+      filteredExp = filteredExp.filter(matches);
+      filteredInc = filteredInc.filter(matches);
     }
 
     // Month filter
@@ -282,22 +280,23 @@ export default function FinancialManagementPage() {
       let aValue, bValue;
       switch (sortBy) {
         case "date":
-          aValue = new Date(a.date);
-          bValue = new Date(b.date);
+          aValue = new Date(a.date).getTime() || 0;
+          bValue = new Date(b.date).getTime() || 0;
           break;
         case "amount":
-          aValue = a.amount;
-          bValue = b.amount;
+          aValue = Number(a.amount || 0);
+          bValue = Number(b.amount || 0);
           break;
         case "category":
-          aValue = a.category;
-          bValue = b.category;
+          aValue = String(a.category || "").toLowerCase();
+          bValue = String(b.category || "").toLowerCase();
           break;
         default:
-          aValue = new Date(a.date);
-          bValue = new Date(b.date);
+          aValue = new Date(a.date).getTime() || 0;
+          bValue = new Date(b.date).getTime() || 0;
       }
 
+      if (aValue === bValue) return 0;
       if (sortOrder === "asc") {
         return aValue > bValue ? 1 : -1;
       } else {
@@ -314,6 +313,9 @@ export default function FinancialManagementPage() {
 
   const handleExpenseSubmit = async (e) => {
     e.preventDefault();
+    if (mutationLock.current) return;
+    mutationLock.current = true;
+    setSubmitting(true);
     setError("");
 
     try {
@@ -354,11 +356,17 @@ export default function FinancialManagementPage() {
     } catch (error) {
       setError("Failed to save expense");
       showToast("Failed to save expense", "error");
+    } finally {
+      mutationLock.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleIncomeSubmit = async (e) => {
     e.preventDefault();
+    if (mutationLock.current) return;
+    mutationLock.current = true;
+    setSubmitting(true);
     setError("");
 
     try {
@@ -399,10 +407,14 @@ export default function FinancialManagementPage() {
     } catch (error) {
       setError("Failed to save income");
       showToast("Failed to save income", "error");
+    } finally {
+      mutationLock.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleEditExpense = (expense) => {
+    setError("");
     setEditingExpense(expense);
     setExpenseFormData({
       date: new Date(expense.date).toISOString().split("T")[0],
@@ -417,6 +429,7 @@ export default function FinancialManagementPage() {
   };
 
   const handleEditIncome = (income) => {
+    setError("");
     setEditingIncome(income);
     setIncomeFormData({
       date: new Date(income.date).toISOString().split("T")[0],
@@ -486,6 +499,9 @@ export default function FinancialManagementPage() {
   // Category management functions
   const handleCategorySubmit = async (e) => {
     e.preventDefault();
+    if (mutationLock.current) return;
+    mutationLock.current = true;
+    setSubmitting(true);
     setError("");
 
     try {
@@ -505,18 +521,18 @@ export default function FinancialManagementPage() {
         setShowCategoryModal(false);
 
         // If we're editing, go back to category list
-        if (editingCategory) {
+        if (editingCategory || categoryOrigin === "list") {
           setShowCategoryListModal(true);
         } else {
           // If we're creating a new category, check if we should return to a form
-          if (categoryFormData.type === "expense") {
+          if (categoryOrigin === "expense" && categoryFormData.type === "expense") {
             setShowExpenseForm(true);
             setExpenseFormData({
               ...expenseFormData,
               category: categoryFormData.name,
               subcategory: "",
             });
-          } else if (categoryFormData.type === "income") {
+          } else if (categoryOrigin === "income" && categoryFormData.type === "income") {
             setShowIncomeForm(true);
             setIncomeFormData({
               ...incomeFormData,
@@ -548,10 +564,15 @@ export default function FinancialManagementPage() {
     } catch (error) {
       setError("Failed to save category");
       showToast("Failed to save category", "error");
+    } finally {
+      mutationLock.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleEditCategory = (category) => {
+    setError("");
+    setCategoryOrigin("list");
     setEditingCategory(category);
     setCategoryFormData({
       type: category.type,
@@ -706,7 +727,7 @@ export default function FinancialManagementPage() {
     doc.setFont("helvetica", "bold");
     doc.text(
       `Total Expenses: Tk ${filteredExpenses
-        .reduce((sum, expense) => sum + expense.amount, 0)
+        .reduce((sum, expense) => sum + Number(expense.amount || 0), 0)
         .toLocaleString()}`,
       14,
       finalY
@@ -753,7 +774,7 @@ export default function FinancialManagementPage() {
     doc.setFont("helvetica", "bold");
     doc.text(
       `Total Income: Tk ${filteredIncome
-        .reduce((sum, income) => sum + income.amount, 0)
+        .reduce((sum, income) => sum + Number(income.amount || 0), 0)
         .toLocaleString()}`,
       14,
       finalY
@@ -775,10 +796,10 @@ export default function FinancialManagementPage() {
     doc.text(`Net Amount: Tk ${netAmount.toLocaleString()}`, 14, 85);
 
     // Top expenses by category
-    const expenseByCategory = {};
+    const expenseByCategory = Object.create(null);
     filteredExpenses.forEach((expense) => {
       expenseByCategory[expense.category] =
-        (expenseByCategory[expense.category] || 0) + expense.amount;
+        (expenseByCategory[expense.category] || 0) + Number(expense.amount || 0);
     });
 
     const topExpenses = Object.entries(expenseByCategory)
@@ -817,10 +838,10 @@ export default function FinancialManagementPage() {
     }
 
     // Top income by category
-    const incomeByCategory = {};
+    const incomeByCategory = Object.create(null);
     filteredIncome.forEach((income) => {
       incomeByCategory[income.category] =
-        (incomeByCategory[income.category] || 0) + income.amount;
+        (incomeByCategory[income.category] || 0) + Number(income.amount || 0);
     });
 
     const topIncome = Object.entries(incomeByCategory)
@@ -867,967 +888,103 @@ export default function FinancialManagementPage() {
 
   // Calculate totals
   const totalExpenses = filteredExpenses.reduce(
-    (sum, expense) => sum + expense.amount,
+    (sum, expense) => sum + Number(expense.amount || 0),
     0
   );
   const totalIncome = filteredIncome.reduce(
-    (sum, income) => sum + income.amount,
+    (sum, income) => sum + Number(income.amount || 0),
     0
   );
   const netAmount = totalIncome - totalExpenses;
 
-  // Prepare chart data
-  const expenseChartData = {
-    labels: expenseCategories.map((cat) => cat.name),
-    datasets: [
-      {
-        data: expenseCategories.map((category) =>
-          filteredExpenses
-            .filter((expense) => expense.category === category.name)
-            .reduce((sum, expense) => sum + expense.amount, 0)
-        ),
-        backgroundColor: [
-          "#FF6384",
-          "#36A2EB",
-          "#FFCE56",
-          "#4BC0C0",
-          "#9966FF",
-          "#FF9F40",
-          "#FF6384",
-          "#C9CBCF",
-          "#4BC0C0",
-          "#FF6384",
-          "#36A2EB",
-        ],
-      },
-    ],
+  const closeCategoryForm = () => {
+    setShowCategoryModal(false);
+    setEditingCategory(null);
+    setNewSubcategory("");
+    if (categoryOrigin === "expense") setShowExpenseForm(true);
+    else if (categoryOrigin === "income") setShowIncomeForm(true);
+    else setShowCategoryListModal(true);
   };
+  const modalOpen = showExpenseForm || showIncomeForm || showCategoryModal || showCategoryListModal || showDeleteConfirm;
+  useEffect(() => {
+    if (!modalOpen) return;
+    const previous = document.activeElement;
+    const priorOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusTimer = setTimeout(() => {
+      const dialogs = document.querySelectorAll(".finance-root [role='dialog']");
+      dialogs[dialogs.length - 1]?.querySelector("input, select, button")?.focus();
+    }, 0);
+    const onKey = (event) => {
+      const dialogs = document.querySelectorAll(".finance-root [role='dialog']");
+      const dialog = dialogs[dialogs.length - 1];
+      if (!dialog) return;
+      if (event.key === "Escape" && !mutationLock.current) {
+        if (showDeleteConfirm) setShowDeleteConfirm(false);
+        else if (showExpenseForm) setShowExpenseForm(false);
+        else if (showIncomeForm) setShowIncomeForm(false);
+        else if (showCategoryModal) closeCategoryForm();
+        else if (showCategoryListModal) setShowCategoryListModal(false);
+      }
+      if (event.key === "Tab") {
+        const focusable = [...dialog.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex='0']")];
+        const first = focusable[0], last = focusable[focusable.length-1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { clearTimeout(focusTimer); document.removeEventListener("keydown", onKey); document.body.style.overflow = priorOverflow; if (previous instanceof HTMLElement && document.contains(previous)) previous.focus(); };
+  }, [modalOpen, showExpenseForm, showIncomeForm, showCategoryModal, showCategoryListModal, showDeleteConfirm, categoryOrigin]);
 
-  const incomeChartData = {
-    labels: incomeCategories.map((cat) => cat.name),
-    datasets: [
-      {
-        data: incomeCategories.map((category) =>
-          filteredIncome
-            .filter((income) => income.category === category.name)
-            .reduce((sum, income) => sum + income.amount, 0)
-        ),
-        backgroundColor: [
-          "#4BC0C0",
-          "#FF6384",
-          "#36A2EB",
-          "#FFCE56",
-          "#9966FF",
-          "#FF9F40",
-          "#C9CBCF",
-        ],
-      },
-    ],
+  const addTransaction = (type) => {
+    setError("");
+    const form = { date: new Date().toISOString().split("T")[0], category: "", subcategory: "", company: "", description: "", amount: "", isPaid: false };
+    if (type === "income") {
+      setEditingIncome(null); setIncomeFormData(form); setShowIncomeForm(true);
+    } else {
+      setEditingExpense(null); setExpenseFormData(form); setShowExpenseForm(true);
+    }
   };
-
-  if (loading) {
-    return (
-      <div className="container mx-auto px-4 py-8">
-        <div className="text-center">
-          <div className="spinner-border" role="status">
-            <span className="visually-hidden">Loading...</span>
-          </div>
-        </div>
-      </div>
-    );
+  const changeTab = (tab) => {
+    setActiveTab(tab);
+    if (selectedCategory && tab !== "overview" && !categories.some(c => c.name === selectedCategory && c.type === (tab === "income" ? "income" : "expense"))) {
+      setSelectedCategory(""); setSelectedSubcategory("");
+    }
+  };
+  const filterSetters = { search: setSearchTerm, month: setSelectedMonth, year: setSelectedYear, category: setSelectedCategory, subcategory: setSelectedSubcategory, sortBy: setSortBy, sortOrder: setSortOrder };
+  if (loading || status !== "authenticated") {
+    return <div className="finance-root fin-loading" role="status"><div className="spinner-border" aria-hidden="true"/><h2>Loading finance workspace</h2><p>Preparing your secure session…</p></div>;
+  }
+  if (fetchError && !hasLoadedRecords) {
+    return <div className="finance-root fin-loading" role="alert"><h2>Finance records unavailable</h2><p>{fetchError}</p><button type="button" className="fin-button fin-button-primary" onClick={() => {setLoading(true); fetchData();}}>Retry connection</button><button type="button" className="fin-button fin-button-outline" onClick={handleLogout}>Sign out</button></div>;
   }
 
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="d-flex justify-content-between align-items-center mb-2">
-        <h1 className="h3 mb-0">Financial Management</h1>
-        <button
-          className="btn btn-outline-secondary btn-sm"
-          onClick={handleLogout}
-        >
-          <i className="bi bi-box-arrow-right me-1"></i>
-          Logout
-        </button>
-      </div>
-
-      {/* Navigation Tabs */}
-      <div className="d-flex justify-content-between align-items-center mb-4">
-        <ul
-          className="nav nav-tabs"
-          id="financialTabs"
-          role="tablist"
-          style={{ borderBottomColor: "#ff0000", marginBottom: "0" }}
-        >
-          <li className="nav-item" role="presentation">
-            <button
-              className={`nav-link ${activeTab === "overview" ? "active" : ""}`}
-              onClick={() => setActiveTab("overview")}
-              style={{
-                color: activeTab === "overview" ? "#ffffff" : "#ff0000",
-                backgroundColor:
-                  activeTab === "overview" ? "#ff0000" : "transparent",
-                borderColor: "#ff0000",
-                borderBottomColor:
-                  activeTab === "overview" ? "#ff0000" : "transparent",
-              }}
-            >
-              Overview
-            </button>
-          </li>
-          <li className="nav-item" role="presentation">
-            <button
-              className={`nav-link ${activeTab === "expenses" ? "active" : ""}`}
-              onClick={() => setActiveTab("expenses")}
-              style={{
-                color: activeTab === "expenses" ? "#ffffff" : "#ff0000",
-                backgroundColor:
-                  activeTab === "expenses" ? "#ff0000" : "transparent",
-                borderColor: "#ff0000",
-                borderBottomColor:
-                  activeTab === "expenses" ? "#ff0000" : "transparent",
-              }}
-            >
-              Expenses
-            </button>
-          </li>
-          <li className="nav-item" role="presentation">
-            <button
-              className={`nav-link ${activeTab === "income" ? "active" : ""}`}
-              onClick={() => setActiveTab("income")}
-              style={{
-                color: activeTab === "income" ? "#ffffff" : "#ff0000",
-                backgroundColor:
-                  activeTab === "income" ? "#ff0000" : "transparent",
-                borderColor: "#ff0000",
-                borderBottomColor:
-                  activeTab === "income" ? "#ff0000" : "transparent",
-              }}
-            >
-              Income
-            </button>
-          </li>
-        </ul>
-        <div className="d-flex gap-2">
-          <button
-            className="btn btn-sm"
-            style={{
-              color: "#ffffff",
-              backgroundColor: "#ff0000",
-              borderColor: "#ff0000",
-              padding: "6px 12px",
-              fontSize: "14px",
-            }}
-            onMouseOver={(e) => {
-              e.target.style.backgroundColor = "#cc0000";
-              e.target.style.borderColor = "#cc0000";
-            }}
-            onMouseOut={(e) => {
-              e.target.style.backgroundColor = "#ff0000";
-              e.target.style.borderColor = "#ff0000";
-            }}
-            onClick={() => {
-              setShowIncomeForm(true);
-              setEditingIncome(null);
-              setIncomeFormData({
-                date: new Date().toISOString().split("T")[0],
-                category: "",
-                subcategory: "",
-                company: "",
-                description: "",
-                amount: "",
-                isPaid: false,
-              });
-            }}
-          >
-            <i className="bi bi-plus-circle me-1"></i>
-            Add Income
-          </button>
-          <button
-            className="btn btn-sm"
-            style={{
-              color: "#ffffff",
-              backgroundColor: "#ff0000",
-              borderColor: "#ff0000",
-              padding: "6px 12px",
-              fontSize: "14px",
-            }}
-            onMouseOver={(e) => {
-              e.target.style.backgroundColor = "#cc0000";
-              e.target.style.borderColor = "#cc0000";
-            }}
-            onMouseOut={(e) => {
-              e.target.style.backgroundColor = "#ff0000";
-              e.target.style.borderColor = "#ff0000";
-            }}
-            onClick={() => {
-              setShowExpenseForm(true);
-              setEditingExpense(null);
-              setExpenseFormData({
-                date: new Date().toISOString().split("T")[0],
-                category: "",
-                subcategory: "",
-                company: "",
-                description: "",
-                amount: "",
-                isPaid: false,
-              });
-            }}
-          >
-            <i className="bi bi-plus-circle me-1"></i>
-            Add Expense
-          </button>
-          <button
-            className="btn btn-sm"
-            style={{
-              color: "#ffffff",
-              backgroundColor: "#ff0000",
-              borderColor: "#ff0000",
-              padding: "6px 12px",
-              fontSize: "14px",
-            }}
-            onMouseOver={(e) => {
-              e.target.style.backgroundColor = "#cc0000";
-              e.target.style.borderColor = "#cc0000";
-            }}
-            onMouseOut={(e) => {
-              e.target.style.backgroundColor = "#ff0000";
-              e.target.style.borderColor = "#ff0000";
-            }}
-            onClick={() => {
-              setShowCategoryListModal(true);
-            }}
-          >
-            <i className="bi bi-gear me-1"></i>
-            Manage Categories
-          </button>
-          <button
-            className="btn btn-sm"
-            style={{
-              color: "#ffffff",
-              backgroundColor: "#ff0000",
-              borderColor: "#ff0000",
-              padding: "6px 12px",
-              fontSize: "14px",
-            }}
-            onMouseOver={(e) => {
-              e.target.style.backgroundColor = "#cc0000";
-              e.target.style.borderColor = "#cc0000";
-            }}
-            onMouseOut={(e) => {
-              e.target.style.backgroundColor = "#ff0000";
-              e.target.style.borderColor = "#ff0000";
-            }}
-            onClick={() => exportToPDF(activeTab)}
-          >
-            <i className="bi bi-file-earmark-pdf me-1"></i>
-            Export PDF
-          </button>
-        </div>
-      </div>
-
-      {/* Overview Tab */}
-      {activeTab === "overview" && (
-        <div className="tab-content">
-          {/* Summary Cards */}
-          <div className="row mb-4">
-            <div className="col-md-4">
-              <div className="card bg-success text-white">
-                <div className="card-body">
-                  <h5 className="card-title">Total Income</h5>
-                  <h3 className="card-text">
-                    Tk {totalIncome.toLocaleString()}
-                  </h3>
-                </div>
-              </div>
-            </div>
-            <div className="col-md-4">
-              <div className="card bg-danger text-white">
-                <div className="card-body">
-                  <h5 className="card-title">Total Expenses</h5>
-                  <h3 className="card-text">
-                    Tk {totalExpenses.toLocaleString()}
-                  </h3>
-                </div>
-              </div>
-            </div>
-            <div className="col-md-4">
-              <div
-                className={`card ${
-                  netAmount >= 0 ? "bg-primary" : "bg-warning"
-                } text-white`}
-              >
-                <div className="card-body">
-                  <h5 className="card-title">Net Amount</h5>
-                  <h3 className="card-text">Tk {netAmount.toLocaleString()}</h3>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Charts */}
-          <div className="row">
-            <div className="col-md-6">
-              <div className="card">
-                <div className="card-header">
-                  <h5 className="card-title mb-0">Expense Breakdown</h5>
-                </div>
-                <div className="card-body">
-                  <div style={{ height: "300px" }}>
-                    <Pie
-                      data={expenseChartData}
-                      options={{ maintainAspectRatio: false }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="col-md-6">
-              <div className="card">
-                <div className="card-header">
-                  <h5 className="card-title mb-0">Income Breakdown</h5>
-                </div>
-                <div className="card-body">
-                  <div style={{ height: "300px" }}>
-                    <Pie
-                      data={incomeChartData}
-                      options={{ maintainAspectRatio: false }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Company-based Analysis */}
-          <div className="row mt-4">
-            <div className="col-12">
-              <div className="card">
-                <div className="card-header">
-                  <h5 className="card-title mb-0">Company-based Analysis</h5>
-                </div>
-                <div className="card-body">
-                  {(() => {
-                    // Calculate company-based data
-                    const companyData = {};
-
-                    // Process expenses
-                    filteredExpenses.forEach((expense) => {
-                      if (expense.company && expense.company.trim()) {
-                        const company = expense.company.trim();
-                        if (!companyData[company]) {
-                          companyData[company] = {
-                            expenses: 0,
-                            income: 0,
-                            net: 0,
-                          };
-                        }
-                        companyData[company].expenses += expense.amount;
-                      }
-                    });
-
-                    // Process income
-                    filteredIncome.forEach((income) => {
-                      if (income.company && income.company.trim()) {
-                        const company = income.company.trim();
-                        if (!companyData[company]) {
-                          companyData[company] = {
-                            expenses: 0,
-                            income: 0,
-                            net: 0,
-                          };
-                        }
-                        companyData[company].income += income.amount;
-                      }
-                    });
-
-                    // Calculate net amounts
-                    Object.keys(companyData).forEach((company) => {
-                      companyData[company].net =
-                        companyData[company].income -
-                        companyData[company].expenses;
-                    });
-
-                    const companies = Object.keys(companyData);
-
-                    if (companies.length === 0) {
-                      return (
-                        <p className="text-muted text-center">
-                          No company data available. Add company names to your
-                          expenses and income to see analysis.
-                        </p>
-                      );
-                    }
-
-                    return (
-                      <div className="table-responsive">
-                        <table className="table table-striped">
-                          <thead>
-                            <tr>
-                              <th>Company</th>
-                              <th>Total Income</th>
-                              <th>Total Expenses</th>
-                              <th>Net Profit/Loss</th>
-                              <th>Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {companies
-                              .sort(
-                                (a, b) =>
-                                  companyData[b].net - companyData[a].net
-                              )
-                              .map((company) => {
-                                const data = companyData[company];
-                                const isProfit = data.net >= 0;
-                                return (
-                                  <tr key={company}>
-                                    <td>
-                                      <span className="badge bg-warning text-dark">
-                                        {company}
-                                      </span>
-                                    </td>
-                                    <td className="text-success">
-                                      Tk {data.income.toLocaleString()}
-                                    </td>
-                                    <td className="text-danger">
-                                      Tk {data.expenses.toLocaleString()}
-                                    </td>
-                                    <td
-                                      className={
-                                        isProfit
-                                          ? "text-success"
-                                          : "text-danger"
-                                      }
-                                    >
-                                      <strong>
-                                        {isProfit ? "+" : ""}Tk{" "}
-                                        {data.net.toLocaleString()}
-                                      </strong>
-                                    </td>
-                                    <td>
-                                      <span
-                                        className="badge"
-                                        style={{
-                                          backgroundColor: isProfit
-                                            ? "#28a745"
-                                            : "#dc3545",
-                                          color: "white",
-                                          padding: "0.375rem 0.75rem",
-                                          fontSize: "0.75rem",
-                                          fontWeight: "600",
-                                          borderRadius: "0.375rem",
-                                        }}
-                                      >
-                                        {isProfit ? "Profit" : "Loss"}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                          </tbody>
-                        </table>
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Expenses Tab */}
-      {activeTab === "expenses" && (
-        <div className="tab-content">
-          {/* Filters */}
-          <div className="card mb-4">
-            <div className="card-header">
-              <button
-                className="btn btn-link"
-                onClick={() => setIsFilterExpanded(!isFilterExpanded)}
-              >
-                <i
-                  className={`bi bi-chevron-${
-                    isFilterExpanded ? "up" : "down"
-                  }`}
-                ></i>
-                Filters
-              </button>
-            </div>
-            {isFilterExpanded && (
-              <div className="card-body">
-                <div className="row">
-                  <div className="col-md-3">
-                    <label className="form-label">Search</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      placeholder="Search descriptions..."
-                      value={searchTerm || ""}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Month</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedMonth || ""}
-                      onChange={(e) => setSelectedMonth(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      {months.map((month) => (
-                        <option key={month.value} value={month.value}>
-                          {month.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Year</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedYear || ""}
-                      onChange={(e) => setSelectedYear(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      {years.map((year) => (
-                        <option key={year.value} value={year.value}>
-                          {year.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Category</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedCategory || ""}
-                      onChange={(e) => {
-                        setSelectedCategory(e.target.value);
-                        setSelectedSubcategory("");
-                      }}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      <option value="">All Categories</option>
-                      {expenseCategories.map((category) => (
-                        <option key={category.name} value={category.name}>
-                          {category.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {selectedCategory &&
-                    getSubcategoriesForCategory(selectedCategory, "expense")
-                      .length > 0 && (
-                      <div className="col-md-2">
-                        <label className="form-label">Subcategory</label>
-                        <select
-                          className="form-select border rounded"
-                          value={selectedSubcategory || ""}
-                          onChange={(e) =>
-                            setSelectedSubcategory(e.target.value)
-                          }
-                          style={{ padding: "8px 12px" }}
-                        >
-                          <option value="">All Subcategories</option>
-                          {getSubcategoriesForCategory(
-                            selectedCategory,
-                            "expense"
-                          ).map((subcat) => (
-                            <option key={subcat} value={subcat}>
-                              {subcat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  <div className="col-md-3">
-                    <label className="form-label">Sort By</label>
-                    <div className="d-flex gap-2">
-                      <select
-                        className="form-select border rounded"
-                        value={sortBy || "date"}
-                        onChange={(e) => setSortBy(e.target.value)}
-                        style={{ padding: "8px 12px" }}
-                      >
-                        <option value="date">Date</option>
-                        <option value="amount">Amount</option>
-                        <option value="category">Category</option>
-                      </select>
-                      <select
-                        className="form-select border rounded"
-                        value={sortOrder || "desc"}
-                        onChange={(e) => setSortOrder(e.target.value)}
-                        style={{ padding: "8px 12px" }}
-                      >
-                        <option value="desc">Desc</option>
-                        <option value="asc">Asc</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-                <div className="row mt-3">
-                  <div className="col-12">
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={clearAllFilters}
-                      style={{ padding: "8px 16px" }}
-                    >
-                      <i className="bi bi-x-circle me-1"></i>
-                      Clear All Filters
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Expenses Table */}
-          <div className="card">
-            <div className="card-header">
-              <h5 className="card-title mb-0">
-                Expenses ({filteredExpenses.length})
-              </h5>
-            </div>
-            <div className="card-body">
-              {filteredExpenses.length === 0 ? (
-                <p className="text-muted">No expenses found.</p>
-              ) : (
-                <div className="table-responsive">
-                  <table className="table table-striped">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Category</th>
-                        <th>Subcategory</th>
-                        <th>Company</th>
-                        <th>Description</th>
-                        <th>Amount</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredExpenses.map((expense) => (
-                        <tr key={expense._id}>
-                          <td>{new Date(expense.date).toLocaleDateString()}</td>
-                          <td>
-                            <span className="badge bg-secondary">
-                              {expense.category}
-                            </span>
-                          </td>
-                          <td>
-                            {expense.subcategory && (
-                              <span className="badge bg-secondary text-white">
-                                {expense.subcategory}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {expense.company && (
-                              <span className="badge bg-warning text-dark">
-                                {expense.company}
-                              </span>
-                            )}
-                          </td>
-                          <td>{expense.description}</td>
-                          <td className="text-danger">
-                            Tk {expense.amount.toLocaleString()}
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${
-                                expense.isPaid
-                                  ? "bg-success text-dark"
-                                  : "bg-warning text-dark"
-                              }`}
-                            >
-                              {expense.isPaid ? "Paid" : "Unpaid"}
-                            </span>
-                          </td>
-                          <td>
-                            <i
-                              className="bi bi-pencil me-2"
-                              style={{
-                                color: "black",
-                                cursor: "pointer",
-                                fontSize: "16px",
-                              }}
-                              onClick={() => handleEditExpense(expense)}
-                            ></i>
-                            <i
-                              className="bi bi-trash"
-                              style={{
-                                color: "black",
-                                cursor: "pointer",
-                                fontSize: "16px",
-                              }}
-                              onClick={() =>
-                                showDeleteConfirmation("expense", expense._id)
-                              }
-                            ></i>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Income Tab */}
-      {activeTab === "income" && (
-        <div className="tab-content">
-          {/* Filters */}
-          <div className="card mb-4">
-            <div className="card-header">
-              <button
-                className="btn btn-link"
-                onClick={() => setIsFilterExpanded(!isFilterExpanded)}
-              >
-                <i
-                  className={`bi bi-chevron-${
-                    isFilterExpanded ? "up" : "down"
-                  }`}
-                ></i>
-                Filters
-              </button>
-            </div>
-            {isFilterExpanded && (
-              <div className="card-body">
-                <div className="row">
-                  <div className="col-md-3">
-                    <label className="form-label">Search</label>
-                    <input
-                      type="text"
-                      className="form-control border rounded"
-                      placeholder="Search descriptions..."
-                      value={searchTerm || ""}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    />
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Month</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedMonth || ""}
-                      onChange={(e) => setSelectedMonth(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      {months.map((month) => (
-                        <option key={month.value} value={month.value}>
-                          {month.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Year</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedYear || ""}
-                      onChange={(e) => setSelectedYear(e.target.value)}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      {years.map((year) => (
-                        <option key={year.value} value={year.value}>
-                          {year.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label">Category</label>
-                    <select
-                      className="form-select border rounded"
-                      value={selectedCategory || ""}
-                      onChange={(e) => {
-                        setSelectedCategory(e.target.value);
-                        setSelectedSubcategory("");
-                      }}
-                      style={{ padding: "8px 12px" }}
-                    >
-                      <option value="">All Categories</option>
-                      {incomeCategories.map((category) => (
-                        <option key={category.name} value={category.name}>
-                          {category.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {selectedCategory &&
-                    getSubcategoriesForCategory(selectedCategory, "income")
-                      .length > 0 && (
-                      <div className="col-md-2">
-                        <label className="form-label">Subcategory</label>
-                        <select
-                          className="form-select border rounded"
-                          value={selectedSubcategory || ""}
-                          onChange={(e) =>
-                            setSelectedSubcategory(e.target.value)
-                          }
-                          style={{ padding: "8px 12px" }}
-                        >
-                          <option value="">All Subcategories</option>
-                          {getSubcategoriesForCategory(
-                            selectedCategory,
-                            "income"
-                          ).map((subcat) => (
-                            <option key={subcat} value={subcat}>
-                              {subcat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  <div className="col-md-3">
-                    <label className="form-label">Sort By</label>
-                    <div className="d-flex gap-2">
-                      <select
-                        className="form-select border rounded"
-                        value={sortBy || "date"}
-                        onChange={(e) => setSortBy(e.target.value)}
-                        style={{ padding: "8px 12px" }}
-                      >
-                        <option value="date">Date</option>
-                        <option value="amount">Amount</option>
-                        <option value="category">Category</option>
-                      </select>
-                      <select
-                        className="form-select border rounded"
-                        value={sortOrder || "desc"}
-                        onChange={(e) => setSortOrder(e.target.value)}
-                        style={{ padding: "8px 12px" }}
-                      >
-                        <option value="desc">Desc</option>
-                        <option value="asc">Asc</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-                <div className="row mt-3">
-                  <div className="col-12">
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={clearAllFilters}
-                      style={{ padding: "8px 16px" }}
-                    >
-                      <i className="bi bi-x-circle me-1"></i>
-                      Clear All Filters
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Income Table */}
-          <div className="card">
-            <div className="card-header">
-              <h5 className="card-title mb-0">
-                Income ({filteredIncome.length})
-              </h5>
-            </div>
-            <div className="card-body">
-              {filteredIncome.length === 0 ? (
-                <p className="text-muted">No income found.</p>
-              ) : (
-                <div className="table-responsive">
-                  <table className="table table-striped">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Category</th>
-                        <th>Subcategory</th>
-                        <th>Company</th>
-                        <th>Description</th>
-                        <th>Amount</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredIncome.map((income) => (
-                        <tr key={income._id}>
-                          <td>{new Date(income.date).toLocaleDateString()}</td>
-                          <td>
-                            <span className="badge bg-secondary">
-                              {income.category}
-                            </span>
-                          </td>
-                          <td>
-                            {income.subcategory && (
-                              <span className="badge bg-secondary text-white">
-                                {income.subcategory}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {income.company && (
-                              <span className="badge bg-warning text-dark">
-                                {income.company}
-                              </span>
-                            )}
-                          </td>
-                          <td>{income.description}</td>
-                          <td className="text-success">
-                            Tk {income.amount.toLocaleString()}
-                          </td>
-                          <td>
-                            <span
-                              className={`badge ${
-                                income.isPaid
-                                  ? "bg-success text-dark"
-                                  : "bg-warning text-dark"
-                              }`}
-                            >
-                              {income.isPaid ? "Received" : "Pending"}
-                            </span>
-                          </td>
-                          <td>
-                            <i
-                              className="bi bi-pencil me-2"
-                              style={{
-                                color: "black",
-                                cursor: "pointer",
-                                fontSize: "16px",
-                              }}
-                              onClick={() => handleEditIncome(income)}
-                            ></i>
-                            <i
-                              className="bi bi-trash"
-                              style={{
-                                color: "black",
-                                cursor: "pointer",
-                                fontSize: "16px",
-                              }}
-                              onClick={() =>
-                                showDeleteConfirmation("income", income._id)
-                              }
-                            ></i>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
+    <div className="finance-root">
+      <FinanceWorkspace
+        activeTab={activeTab}
+        onTab={changeTab}
+        onAddIncome={() => addTransaction("income")}
+        onAddExpense={() => addTransaction("expense")}
+        onCategories={() => { setError(""); setShowCategoryListModal(true); }}
+        onExport={() => exportToPDF(activeTab)}
+        onLogout={handleLogout}
+        expenses={filteredExpenses} income={filteredIncome}
+        categories={categories} months={months} years={years}
+        filters={{search:searchTerm,month:selectedMonth,year:selectedYear,category:selectedCategory,subcategory:selectedSubcategory,sortBy,sortOrder}}
+        onFilter={(name,value) => filterSetters[name]?.(value)}
+        resetFilters={clearAllFilters}
+        onEditExpense={handleEditExpense} onEditIncome={handleEditIncome}
+        onDeleteExpense={id=>showDeleteConfirmation("expense",id)}
+        onDeleteIncome={id=>showDeleteConfirmation("income",id)}
+        error={fetchError} onRetry={fetchData}
+      />
       {/* Expense Form Modal */}
       {showExpenseForm && (
         <div
           className="modal show d-block"
+          role="dialog" aria-modal="true" aria-label="Finance form"
           style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
         >
           <div className="modal-dialog">
@@ -1838,7 +995,7 @@ export default function FinancialManagementPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn-close"
+                  className="btn-close" aria-label="Close dialog"
                   onClick={() => {
                     setShowExpenseForm(false);
                     setEditingExpense(null);
@@ -1871,6 +1028,8 @@ export default function FinancialManagementPage() {
                       value={expenseFormData.category || ""}
                       onChange={(e) => {
                         if (e.target.value === "create_custom") {
+                          setCategoryOrigin("expense");
+                          setNewSubcategory("");
                           setShowExpenseForm(false);
                           setShowCategoryModal(true);
                           setCategoryFormData({
@@ -2019,7 +1178,7 @@ export default function FinancialManagementPage() {
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-danger">
+                  <button type="submit" disabled={submitting} className="btn btn-danger">
                     {editingExpense ? "Update" : "Add"} Expense
                   </button>
                 </div>
@@ -2033,6 +1192,7 @@ export default function FinancialManagementPage() {
       {showIncomeForm && (
         <div
           className="modal show d-block"
+          role="dialog" aria-modal="true" aria-label="Finance form"
           style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
         >
           <div className="modal-dialog">
@@ -2043,7 +1203,7 @@ export default function FinancialManagementPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn-close"
+                  className="btn-close" aria-label="Close dialog"
                   onClick={() => {
                     setShowIncomeForm(false);
                     setEditingIncome(null);
@@ -2076,6 +1236,8 @@ export default function FinancialManagementPage() {
                       value={incomeFormData.category || ""}
                       onChange={(e) => {
                         if (e.target.value === "create_custom") {
+                          setCategoryOrigin("income");
+                          setNewSubcategory("");
                           setShowIncomeForm(false);
                           setShowCategoryModal(true);
                           setCategoryFormData({
@@ -2224,7 +1386,7 @@ export default function FinancialManagementPage() {
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-success">
+                  <button type="submit" disabled={submitting} className="btn btn-success">
                     {editingIncome ? "Update" : "Add"} Income
                   </button>
                 </div>
@@ -2242,7 +1404,8 @@ export default function FinancialManagementPage() {
               ? "bg-success text-white"
               : "bg-danger text-white"
           }`}
-          style={{ zIndex: 9999, minWidth: "300px" }}
+          role={toast.type === "error" ? "alert" : "status"}
+          style={{ zIndex: 11000, minWidth: "min(300px, calc(100vw - 32px))" }}
         >
           <div className="d-flex align-items-center">
             <i
@@ -2268,6 +1431,7 @@ export default function FinancialManagementPage() {
       {showDeleteConfirm && (
         <div
           className="modal fade show"
+          role="dialog" aria-modal="true" aria-label="Confirm deletion"
           style={{
             display: "block",
             zIndex: 9999,
@@ -2287,14 +1451,14 @@ export default function FinancialManagementPage() {
                 <h5 className="modal-title">Confirm Delete</h5>
                 <button
                   type="button"
-                  className="btn-close"
+                  className="btn-close" aria-label="Close dialog"
                   onClick={() => setShowDeleteConfirm(false)}
                 ></button>
               </div>
               <div className="modal-body">
                 <p>
                   Are you sure you want to delete this{" "}
-                  {deleteItem.type === "expense" ? "expense" : "income"}? This
+                  {deleteItem.type}? This
                   action cannot be undone.
                 </p>
               </div>
@@ -2315,6 +1479,7 @@ export default function FinancialManagementPage() {
                     cursor: "pointer",
                     pointerEvents: "auto",
                   }}
+                  disabled={submitting}
                   onClick={handleConfirmDelete}
                 >
                   Delete
@@ -2342,6 +1507,7 @@ export default function FinancialManagementPage() {
       {showCategoryModal && (
         <div
           className="modal show d-block"
+          role="dialog" aria-modal="true" aria-label="Finance form"
           style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
         >
           <div className="modal-dialog modal-lg">
@@ -2352,11 +1518,8 @@ export default function FinancialManagementPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn-close"
-                  onClick={() => {
-                    setShowCategoryModal(false);
-                    setEditingCategory(null);
-                  }}
+                  className="btn-close" aria-label="Close dialog"
+                  onClick={closeCategoryForm}
                 ></button>
               </div>
               <form onSubmit={handleCategorySubmit}>
@@ -2376,6 +1539,7 @@ export default function FinancialManagementPage() {
                               type: e.target.value,
                             })
                           }
+                          disabled={categoryOrigin !== "list"}
                           required
                           style={{ padding: "8px 12px" }}
                         >
@@ -2467,15 +1631,11 @@ export default function FinancialManagementPage() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => {
-                      setShowCategoryModal(false);
-                      setShowCategoryListModal(true);
-                      setEditingCategory(null);
-                    }}
+                    onClick={closeCategoryForm}
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-primary">
+                  <button type="submit" disabled={submitting} className="btn btn-primary">
                     {editingCategory ? "Update" : "Add"} Category
                   </button>
                 </div>
@@ -2489,6 +1649,7 @@ export default function FinancialManagementPage() {
       {showCategoryListModal && (
         <div
           className="modal show d-block"
+          role="dialog" aria-modal="true" aria-label="Finance form"
           style={{ backgroundColor: "rgba(0,0,0,0.5)" }}
         >
           <div className="modal-dialog modal-lg">
@@ -2499,7 +1660,7 @@ export default function FinancialManagementPage() {
                 </h5>
                 <button
                   type="button"
-                  className="btn-close"
+                  className="btn-close" aria-label="Close dialog"
                   onClick={() => setShowCategoryListModal(false)}
                 ></button>
               </div>
@@ -2541,6 +1702,7 @@ export default function FinancialManagementPage() {
                                   e.target.style.backgroundColor = "#ffffff";
                                   e.target.style.borderColor = "#000000";
                                 }}
+                                aria-label={`Edit ${category.name}`}
                                 onClick={() => handleEditCategory(category)}
                               >
                                 <i className="bi bi-pencil"></i>
@@ -2548,8 +1710,9 @@ export default function FinancialManagementPage() {
                               <button
                                 type="button"
                                 className="btn btn-sm btn-outline-danger"
+                                aria-label={`Delete ${category.name}`}
                                 onClick={() =>
-                                  handleDeleteCategory(category._id)
+                                  showDeleteConfirmation("category", category._id)
                                 }
                               >
                                 <i className="bi bi-trash"></i>
@@ -2595,6 +1758,7 @@ export default function FinancialManagementPage() {
                                   e.target.style.backgroundColor = "#ffffff";
                                   e.target.style.borderColor = "#000000";
                                 }}
+                                aria-label={`Edit ${category.name}`}
                                 onClick={() => handleEditCategory(category)}
                               >
                                 <i className="bi bi-pencil"></i>
@@ -2602,8 +1766,9 @@ export default function FinancialManagementPage() {
                               <button
                                 type="button"
                                 className="btn btn-sm btn-outline-danger"
+                                aria-label={`Delete ${category.name}`}
                                 onClick={() =>
-                                  handleDeleteCategory(category._id)
+                                  showDeleteConfirmation("category", category._id)
                                 }
                               >
                                 <i className="bi bi-trash"></i>
@@ -2635,6 +1800,8 @@ export default function FinancialManagementPage() {
                   onClick={() => {
                     setShowCategoryListModal(false);
                     setShowCategoryModal(true);
+                    setCategoryOrigin("list");
+                    setNewSubcategory("");
                     setEditingCategory(null);
                     setCategoryFormData({
                       type: "expense",
@@ -2660,3 +1827,4 @@ export default function FinancialManagementPage() {
     </div>
   );
 }
+
