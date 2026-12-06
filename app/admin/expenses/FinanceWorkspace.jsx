@@ -30,7 +30,7 @@ function Icon({ name, size = 18 }) {
 }
 
 function Metric({ label, value, detail, icon, tone }) {
-  return <article className="fin-metric"><div className="fin-metric-top"><span>{label}</span><span className={`fin-metric-icon ${tone}`}><Icon name={icon}/></span></div><strong>{money(value)}</strong><small>{detail}</small></article>;
+  return <article className={`fin-metric fin-metric-${tone}`}><div className="fin-metric-top"><span>{label}</span><span className={`fin-metric-icon ${tone}`}><Icon name={icon}/></span></div><strong>{money(value)}</strong><small>{detail}</small></article>;
 }
 
 function Breakdown({ records, title, tone }) {
@@ -39,7 +39,9 @@ function Breakdown({ records, title, tone }) {
     records.forEach((record) => { const name = record.category || "Uncategorized"; totals.set(name, (totals.get(name) || 0) + Number(record.amount || 0)); });
     return [...totals.entries()].filter(([, value]) => value > 0).sort((a,b) => b[1] - a[1]);
   }, [records]);
-  const palette = ["#151515", "#606060", "#929292", "#b6b6b6", "#d7d7d7", "#3b3b3b", "#767676", "#aaa", "#e5e5e5", "#505050", "#c8c8c8"];
+  const palette = tone === "green"
+    ? ["#0d9488", "#60a5fa", "#8b5cf6", "#22c55e", "#f59e0b", "#ec4899", "#14b8a6", "#6366f1", "#fb923c", "#84cc16", "#0ea5e9"]
+    : ["#e35b72", "#f59e0b", "#8b5cf6", "#3b82f6", "#14b8a6", "#ec4899", "#fb923c", "#6366f1", "#84cc16", "#0ea5e9", "#a78bfa", "#f43f5e", "#64748b"];
   const total = grouped.reduce((sum, [,value]) => sum + value, 0);
   return <section className="fin-panel"><div className="fin-panel-heading"><div><h2>{title}</h2><p>Distribution by category</p></div></div>{!total ? <div className="fin-empty">No transactions to display.</div> : <div className="fin-breakdown"><div className="fin-chart"><Pie data={{ labels: grouped.map(([key])=>key), datasets: [{ data: grouped.map(([,v])=>v), backgroundColor: grouped.map((_,i)=>palette[i%palette.length]), borderColor: "#fff", borderWidth: 3 }] }} options={{ maintainAspectRatio: false, cutout: "72%", plugins: { legend: { display: false }, tooltip: { callbacks: { label: ctx => `${ctx.label}: ${money(ctx.raw)}` } } } }} /><div className="fin-chart-center"><span>Total</span><strong>{money(total)}</strong></div></div><ul className="fin-legend">{grouped.map(([name, value], i) => <li key={name}><span className="fin-legend-name"><i style={{background: palette[i%palette.length]}}/>{name}</span><strong>{money(value)}</strong></li>)}</ul></div>}</section>;
 }

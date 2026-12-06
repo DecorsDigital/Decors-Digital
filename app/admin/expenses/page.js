@@ -705,7 +705,7 @@ export default function FinancialManagementPage() {
       body: tableData,
       theme: "grid",
       headStyles: {
-        fillColor: [28, 28, 28],
+        fillColor: [88, 70, 198],
         textColor: [255, 255, 255],
         fontStyle: "bold",
       },
@@ -752,7 +752,7 @@ export default function FinancialManagementPage() {
       body: tableData,
       theme: "grid",
       headStyles: {
-        fillColor: [28, 28, 28],
+        fillColor: [88, 70, 198],
         textColor: [255, 255, 255],
         fontStyle: "bold",
       },
@@ -823,7 +823,7 @@ export default function FinancialManagementPage() {
         body: expenseData,
         theme: "grid",
         headStyles: {
-          fillColor: [28, 28, 28],
+          fillColor: [88, 70, 198],
           textColor: [255, 255, 255],
           fontStyle: "bold",
         },
@@ -867,7 +867,7 @@ export default function FinancialManagementPage() {
         body: incomeData,
         theme: "grid",
         headStyles: {
-          fillColor: [28, 28, 28],
+          fillColor: [88, 70, 198],
           textColor: [255, 255, 255],
           fontStyle: "bold",
         },

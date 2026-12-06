@@ -334,3 +334,116 @@
   .fin-confirm-overlay .fin-dialog-card { border-radius:14px; max-width:420px; }
 }
 @media(max-width:400px) { .fin-metrics { grid-template-columns:1fr; } .fin-metric { gap:6px; } .fin-metrics:not(.fin-metrics-two) .fin-metric:last-child { grid-column:auto; } .fin-form-grid { grid-template-columns:1fr; } .fin-payment-choice>div { grid-template-columns:1fr; } .fin-category-actions { gap:4px; } .fin-header-actions .fin-button { min-height:44px; } }
+
+/* Color system: violet workspace accents, teal income, rose expenses and blue balance. */
+.finance-root {
+  --fin-ink:#182338;
+  --fin-muted:#65738a;
+  --fin-border:#e1e7f0;
+  --fin-bg:#f5f7fc;
+  --fin-brand:#5846c6;
+  --fin-green:#087e70;
+  --fin-red:#c33955;
+  --fin-violet-light:#eeeafd;
+}
+.finance-root .fin-brand-mark { background:linear-gradient(145deg,#7862e6,#4733b5); color:#fff; box-shadow:0 4px 10px #5846c626; }
+.finance-root .fin-nav-label { color:#7c89a0; }
+.finance-root .fin-nav-item { color:#54637a; }
+.finance-root .fin-nav-item:hover { background:#f3f0fc; color:#4a37b4; }
+.finance-root .fin-nav-item.is-active { background:#eeeafd; color:#4d39b9; }
+.finance-root .fin-nav-item.is-active .fin-nav-dot { background:#6d56d9; }
+.fin-live-dot { background:#0a947e; }
+.fin-filter-dot { background:#6d56d9; }
+.fin-eyebrow { color:#7261b5; }
+.finance-root .fin-button-primary { background:#5846c6; border-color:#5846c6; color:white; box-shadow:0 2px 4px #5846c61c; }
+.finance-root .fin-button-primary:hover { background:#4735ad; border-color:#4735ad; }
+.finance-root .fin-button-outline { background:#fff; color:#43516a; border-color:#dce3ee; }
+.finance-root .fin-button-outline:hover { background:#f4f1fd; color:#4e3ab9; border-color:#c8bdf8; }
+.finance-root .fin-header-actions .fin-button-outline { border-color:#efced8; color:#b93453; background:#fff7f9; }
+.finance-root .fin-header-actions .fin-button-outline:hover { background:#ffeef3; border-color:#e4a0b3; }
+.finance-root button:focus-visible,.finance-root input:focus-visible,.finance-root select:focus-visible,.finance-root .fin-table-scroll:focus-visible { outline:2px solid #8a72e6; outline-offset:3px; }
+.finance-root .fin-text-button { color:#5846c6; }
+.fin-filterbar,.fin-panel,.fin-metric { box-shadow:0 2px 5px #283a5510; }
+.fin-search { border-color:#dee5f0; color:#8794a9; }
+.fin-search:focus-within { border-color:#9581e7; box-shadow:0 0 0 2px #eeeafd; }
+.finance-root .fin-metric-green { background:linear-gradient(125deg,#fff 35%,#edf9f6); border-color:#cde9e2; }
+.finance-root .fin-metric-red { background:linear-gradient(125deg,#fff 35%,#fdf0f3); border-color:#f0d9e0; }
+.finance-root .fin-metric-blue { background:linear-gradient(125deg,#fff 35%,#eef4ff); border-color:#d7e4f8; }
+.finance-root .fin-metric-green>strong { color:#087e70; }
+.finance-root .fin-metric-red>strong { color:#bd3c57; }
+.finance-root .fin-metric-blue>strong { color:#315da7; }
+.finance-root .fin-metric-icon.green { color:#0c8b78; background:#d8f2e9; }
+.finance-root .fin-metric-icon.red { color:#c63d5a; background:#fbe0e7; }
+.finance-root .fin-metric-icon.blue { color:#3566b1; background:#dce8fc; }
+.finance-root .fin-metric-top { color:#4d5d73; }
+.fin-payment-strip>div { color:#64748b; }
+.fin-payment-strip>div svg { color:#b58a2c; }
+.fin-panel-heading { border-color:#edf0f6; }
+.fin-table th { color:#63738b; background:#f5f7fc; border-color:#e3e9f2; }
+.fin-table td { color:#526178; border-color:#edf0f6; }
+.fin-table tbody tr:hover { background:#f8faff; }
+.fin-tag,.fin-count { color:#6650b6; background:#f0edfc; }
+.finance-root .fin-status.fin-settled { color:#087d60; background:#e3f7ef; border:1px solid #c2eadb; }
+.finance-root .fin-status.fin-pending { color:#946215; background:#fff6df; border:1px solid #f1dda8; }
+.finance-root .fin-status.fin-pending::before { background:#c78b23; border:0; }
+.fin-row-actions .fin-icon-button,.finance-root .fin-category-actions .fin-icon-button { color:#64748b; border-color:#dce3ee; }
+.fin-row-actions .fin-icon-button:hover,.finance-root .fin-category-actions .fin-icon-button:hover { color:#5945c4; background:#f2eefe; border-color:#cfc4f8; }
+.finance-root .fin-delete:hover,.finance-root .fin-category-actions .fin-icon-button:last-child:hover { color:#bd3654; background:#fff0f4; border-color:#efbcc9; }
+.finance-root .fin-alert,.finance-root .fin-form-error { color:#a52f4a; background:#fff2f5; border-color:#f4c9d3; }
+.fin-empty-icon { color:#7660ce; background:#eeeafd; }
+.finance-root .fin-select-button,.finance-root .fin-select-real { border-color:#dce3ee; color:#223047; }
+.finance-root .fin-select-button:hover,.finance-root .fin-select-real:hover { border-color:#b2a2ef; }
+.fin-select.is-open .fin-select-button { border-color:#8871dd; box-shadow:0 0 0 1px #8871dd; }
+.finance-root .fin-select-button svg { color:#7c88a0; }
+.fin-select-option.is-highlighted { background:#f0ecfd; color:#4e39b7; }
+.fin-select-option.is-selected { color:#5846c6; }
+.fin-select-menu { border-color:#e0dcec; box-shadow:0 12px 30px #342b6b20; }
+.fin-dialog-overlay { background:#17243c68; }
+.fin-confirm-overlay { background:#17243c85; }
+.fin-dialog-card { border-color:#e1e6f0; box-shadow:0 22px 75px #1826473b; }
+.fin-dialog-header,.fin-dialog-footer { border-color:#e9edf4; }
+.finance-root .fin-dialog-header p { color:var(--fin-muted); }
+.finance-root .fin-dialog-close { color:#64748b; border-color:#e0e6ef; }
+.finance-root .fin-dialog-close:hover { color:#5846c6; background:#f3effe; border-color:#d4c9f8; }
+.fin-field>span,.fin-field>label,.fin-payment-choice legend { color:#4e5c73; }
+.finance-root .fin-field input:not([type=radio]),.finance-root .fin-category-search input { border-color:#dce3ee; color:var(--fin-ink); }
+.finance-root .fin-field input:focus { border-color:#8871dd; outline-color:#8871dd; }
+.fin-amount-field { background:#faf9ff; border-color:#d7ccf7; }
+.fin-amount-field>span { color:#7862cf; }
+.fin-amount-field:focus-within { outline-color:#8871dd; }
+.fin-payment-choice label { border-color:#e0e6ed; }
+.fin-payment-choice label.is-picked { background:#f2effe; border-color:#9581e7; }
+.fin-payment-choice input { accent-color:#5846c6; }
+.fin-payment-choice small { color:#6e7b90; }
+.fin-category-tabs { background:#f2f0fa; }
+.finance-root .fin-category-tabs button { color:#69758a; }
+.finance-root .fin-category-tabs button.is-active { color:#5846c6; border-color:#ded6f7; }
+.fin-category-tabs button span { background:#e4e0f4; color:#7261b5; }
+.fin-category-tabs button.is-active span { background:#5846c6; color:#fff; }
+.fin-category-search { border-color:#dce3ee; color:#8290a7; }
+.fin-category-search:focus-within { border-color:#9581e7; box-shadow:0 0 0 1px #9581e7; }
+.fin-category-list-caption { color:#758399; border-color:#e5eaf2; }
+.fin-category-row { border-color:#edf0f6; }
+.fin-category-info small { color:#758399; }
+.fin-category-tags span,.fin-subcategory-chips>span { background:#f0edfc; color:#6650b6; border-color:#e3dcf9; }
+.finance-root .fin-subcategory-chips button { color:#6650b6; }
+.finance-root .fin-subcategory-chips button:hover { background:#e5defa; }
+.fin-delete-note { color:#a52f4a; background:#fff2f5; border-color:#f4c9d3; }
+.finance-root .fin-delete-dialog .fin-button-primary { background:#c33c59; border-color:#c33c59; }
+.finance-root .fin-delete-dialog .fin-button-primary:hover { background:#a52d46; border-color:#a52d46; }
+.fin-toast { background:#3e318a; color:#fff; box-shadow:0 8px 25px #3e318a30; }
+.fin-auth-brand { background:linear-gradient(145deg,#6754d6 0%,#45349d 60%,#35276f 100%); }
+.finance-root .fin-auth-brand .fin-brand-mark { background:#fff; color:#5846c6; }
+.fin-auth-brand .fin-brand small,.fin-auth-brand>small,.fin-auth-intro .fin-eyebrow { color:#dcd5ff; }
+.fin-auth-intro p,.fin-auth-benefits span { color:#e7e1ff; }
+.fin-auth-form>input,.fin-password-field { border-color:#dce3ee; }
+.fin-password-field:focus-within { border-color:#9581e7; box-shadow:0 0 0 2px #eeeafd; }
+.fin-auth-options input { accent-color:#5846c6; }
+.fin-auth-success { background:#e3f7ef; color:#087d60; border-color:#c2eadb; }
+@media(max-width:760px) {
+  .fin-nav[aria-label="Finance navigation"] { background:#f0edf9; }
+  .fin-nav[aria-label="Finance navigation"] .fin-nav-item.is-active { color:#5846c6; background:#fff; }
+  .fin-nav[aria-label="Finance tools"] .fin-nav-item { border-color:#e1e7f0; }
+  .fin-table tbody tr { border-color:#e1e7f0; }
+  .fin-table td.fin-mobile-description,.fin-table td.fin-mobile-actions { border-color:#e8edf4!important; }
+}
