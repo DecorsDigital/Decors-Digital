@@ -1,4 +1,4 @@
-import Shell from "../editorial-shell";
+import {Career} from "../reference-inner";
 const openPositions = [
   {
     title: "Video Editor",
@@ -19,4 +19,5 @@ const openPositions = [
 ];
 
 
-export default function Page(){return <Shell label="Careers" title="Make good things with us." description="Explore opportunities to join our creative team."><section className="dd-section"><div className="dd-wrap"><h2>Open positions.</h2><div className="dd-grid">{openPositions.map(p=><article className="dd-service" key={p.title}><h3>{p.title}</h3><a className="dd-textlink" href={p.link} target="_blank" rel="noopener noreferrer">Apply now ↗</a></article>)}</div></div></section></Shell>}
+
+export default function Page(){return <Career positions={openPositions}/>;}
