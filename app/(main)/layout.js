@@ -1,10 +1,3 @@
 import Header from "../components/Header";
-
-export default function MainLayout({ children }) {
-  return (
-    <>
-      <Header />
-      {children}
-    </>
-  );
-}
+import "./editorial.css";
+export default function MainLayout({children}) { return <><Header />{children}</>; }
