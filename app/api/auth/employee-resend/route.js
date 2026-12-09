@@ -45,7 +45,20 @@ export async function POST(request) {
       confirmationRequestedAt: now, confirmationExpiresAt: new Date(+now + 86400000),
     } });
     if (!pending.matchedCount) {
-      console.info("Employee confirmation resend skipped: no eligible registration or recent request");
+      const account = await users.findOne({ _id: "ops:" + email }, {
+        projection: { workspaceAccount: 1, workspaceRole: 1, registrationStatus: 1, isActive: 1, emailVerifiedAt: 1, confirmationRequestedAt: 1 },
+      });
+      const match = { $or: [{ email }, { username: email }] };
+      const lookup = { collation: { locale: "en", strength: 2 }, projection: { _id: 1 } };
+      let reason = "no-registration";
+      if (account?.isActive) reason = "active-account";
+      else if (account?.emailVerifiedAt) reason = "already-confirmed";
+      else if (account?.confirmationRequestedAt >= new Date(+now - 300000)) reason = "cooldown";
+      else if (account) reason = "registration-ineligible";
+      else if (await db.collection("admins").findOne(match, lookup) ||
+          email === process.env.ADMIN_USERNAME?.trim().toLowerCase()) reason = "administrator-account";
+      else if (await users.findOne(match, lookup)) reason = "existing-user";
+      console.info("Employee confirmation resend skipped:", reason);
       return reply(accepted, 202);
     }
 
