@@ -31,3 +31,30 @@ test("project managers and employees have no payroll administration", () => {
     assert.equal(permissions(role).people, false);
   }
 });
+
+import { attendanceDay, minutes, strongPassword } from "../app/operations/activity.mjs";
+
+test("attendance colors distinguish fulfillment, late arrival, leave, and scheduled absence", () => {
+  const options = {
+    day: "2026-12-07", today: "2026-12-09", joined: "2026-11-01", workingDays: [1],
+    entry: { status: "Present", checkIn: "2026-12-07T03:00:00Z", checkOut: "2026-12-07T10:00:00Z" },
+  };
+  assert.equal(attendanceDay(options), "Fulfilled");
+  assert.equal(attendanceDay({ ...options, entry: { ...options.entry, status: "Late" } }), "Late");
+  assert.equal(attendanceDay({ ...options, leave: true }), "Leave");
+  assert.equal(attendanceDay({ ...options, entry: null }), "Absent");
+  assert.equal(attendanceDay({ ...options, entry: null, workingDays: [] }), "No record");
+});
+
+test("minimum-length registration passwords need all character categories", () => {
+  assert.equal(strongPassword("Demo#123"), true);
+  assert.equal(strongPassword("Demo1234"), false);
+  assert.equal(strongPassword("De#1234"), false);
+  assert.equal(strongPassword("a".repeat(72) + "A1!"), false);
+});
+
+test("decimal hours are stored as minutes", () => {
+  assert.equal(minutes("1.25"), 75);
+  assert.equal(minutes("0"), null);
+  assert.equal(minutes("-7"), null);
+});

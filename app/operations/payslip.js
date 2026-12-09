@@ -9,7 +9,8 @@ export function payslip(record) {
   doc.setFontSize(21);
   doc.text("Decors Digital", 19, 21);
   doc.setFontSize(12);
-  doc.text("Payslip / " + record.period, 19, 33);
+  doc.text("Payslip invoice / " + record.period, 19, 33);
+  if (record.invoiceNumber) doc.text(record.invoiceNumber, 19, 41);
   doc.setTextColor(31, 40, 67);
   doc.text(doc.splitTextToSize(record.employee + " / " + record.designation, 172), 19, 64);
   const rows = [

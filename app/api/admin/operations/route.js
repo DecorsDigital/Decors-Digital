@@ -1,4 +1,5 @@
-import nodemailer from "nodemailer";
+import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+import { minutes } from "../../../operations/activity.mjs";
 import { payslip } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "node:crypto";
@@ -65,7 +66,7 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
@@ -73,33 +74,58 @@ function projectScope(actor) {
   return actor.access.accounts ? {} : { $or: [{ manager: actor.id }, { members: actor.id }] };
 }
 
+async function attendanceHistory(actor, employee) {
+  check(!employee || employee === actor.id || actor.access.people);
+  const user = employee || actor.id;
+  const today = dhakaDate(new Date());
+  const first = new Date(Date.parse(today) - 182 * 86400000).toISOString().slice(0, 10);
+  const ops = collections(actor.db);
+  const [attendance, leave] = await Promise.all([
+    ops.attendance.find({ user, day: { $gte: first, $lte: today } }).sort({ day: -1 }).toArray(),
+    ops.requests.find({ user, type: "Leave", status: "Approved", start: { $lte: today }, end: { $gte: first } }).toArray(),
+  ]);
+  return { attendance, leave };
+}
+
 async function snapshot(actor) {
   const { id, users, access } = actor;
   const ops = collections(actor.db);
   const projects = await ops.projects.find(projectScope(actor)).sort({ createdAt: -1 }).limit(100).toArray();
   const recent = (collection, query, limit = 100, options) => collection.find(query, options).sort({ createdAt: -1, _id: -1 }).limit(limit).toArray();
-  const [attendance, requests, clients, tasks, people, payroll, messages, settings, balances] = await Promise.all([
-    recent(ops.attendance, access.people ? {} : { user: id }, 400),
+  const projectIds = projects.map((project) => project._id);
+  const clientIds = projects.map((project) => project.client);
+  const roomScope = { $or: [{ participants: id }, { channel: "team" },
+    { channel: "project", room: { $in: projectIds } },
+    { channel: "client", room: { $in: clientIds } }] };
+  const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals] = await Promise.all([
+    recent(ops.attendance, { user: id }, 200),
     recent(ops.requests, access.people ? {} : { user: id }),
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
     recent(ops.tasks, { project: { $in: projects.map((p) => p._id) } }, 500),
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
       { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
-    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }),
-    recent(ops.messages, { participants: id }, 150),
+    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0 } }),
+    recent(ops.messages, roomScope, 250, { projection: { "attachment.data": 0 } }),
     ops.settings.findOne({ _id: "attendance" }),
+    recent(ops.time_entries, access.accounts ? {} : { user: id }, 500),
+    ops.timers.findOne({ _id: id }),
+    access.accounts ? ops.time_entries.countDocuments({ status: "Pending" }) : 0,
     ops.leave_balances.find({ year: dhakaDate(new Date()).slice(0, 4), ...(access.people ? {} : { user: id }) }).limit(200).toArray(),
+    ops.time_entries.aggregate([
+      { $match: { project: { $in: projectIds }, status: { $in: ["Tracked", "Approved"] } } },
+      { $group: { _id: "$task", minutes: { $sum: "$duration" } } },
+    ]).toArray(),
   ]);
   return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
-    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances };
+    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals };
 }
 
 async function mutate(request, actor) {
   check(request.headers.get("sec-fetch-site") !== "cross-site");
   check(request.headers.get("content-type")?.startsWith("application/json"), "Send JSON.", 415);
   const raw = await request.text();
-  check(raw.length <= 12000, "Request is too large.", 413);
+  check(raw.length <= 1450000, "Request is too large.", 413);
   let input;
   try { input = JSON.parse(raw); } catch { throw new RequestError("Invalid JSON."); }
   check(input && typeof input === "object", "Invalid input.", 400);
@@ -119,6 +145,35 @@ async function mutate(request, actor) {
   const update = async (collection, filter, changes) => {
     const result = await collection.updateOne(filter, { $set: { ...changes, updatedAt: now, updatedBy: id } });
     check(result.matchedCount, "The record changed or is no longer available.", 409);
+  };
+
+  if (input.action !== "message") check(raw.length <= 12000, "Request is too large.", 413);
+  const planning = () => {
+    const start = input.start ? date(input.start) : "";
+    const deadline = date(input.deadline);
+    check(!start || start <= deadline, "Start date must be on or before the due date.", 400);
+    return { start, deadline };
+  };
+  const findProject = (project) => ops.projects.findOne({ _id: field(project), ...projectScope(actor) });
+  const findTask = async (taskId) => {
+    const task = await ops.tasks.findOne({ _id: field(taskId) });
+    check(task && await findProject(task.project));
+    return task;
+  };
+  const messageRoom = async () => {
+    if (input.channel === "team") return { channel: "team" };
+    if (input.channel === "project") {
+      const project = await findProject(input.room);
+      check(project);
+      return { channel: "project", room: project._id };
+    }
+    if (input.channel === "client") {
+      const room = field(input.room);
+      check(await ops.projects.findOne({ client: room, ...projectScope(actor) }));
+      return { channel: "client", room };
+    }
+    check(!input.channel, "Choose a valid chat channel.", 400);
+    return null;
   };
 
   switch (input.action) {
@@ -145,8 +200,8 @@ async function mutate(request, actor) {
       check(["approved", "declined"].includes(input.decision), "Choose a registration decision.", 400);
       const approved = input.decision === "approved";
       check(!approved || input.verified === true, "Confirm employee identity and email ownership before approval.", 400);
-      await update(users, { _id: key(), workspaceAccount: true, workspaceRole: "employee", registrationStatus: "pending", isActive: false },
-        { registrationStatus: input.decision, isActive: approved, ...(approved ? { emailVerifiedAt: now } : {}) });
+      await update(users, { _id: key(), workspaceAccount: true, workspaceRole: "employee", registrationStatus: "pending", isActive: false, ...(approved ? { emailVerifiedAt: { $type: "date" } } : {}) },
+        { registrationStatus: input.decision, isActive: approved, ...(approved ? { approvedAt: now } : {}) });
       break;
     }
     case "updateProfile":
@@ -170,7 +225,10 @@ async function mutate(request, actor) {
       check(access.accounts);
       check(typeof input.start === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(input.start), "Enter a valid start time.", 400);
       check(/^\d{1,3}$/.test(input.grace) && Number(input.grace) <= 180, "Enter a grace period between 0 and 180 minutes.", 400);
-      await ops.settings.updateOne({ _id: "attendance" }, { $set: { start: input.start, grace: Number(input.grace), updatedAt: now, updatedBy: id } }, { upsert: true });
+      const workingDays = (Array.isArray(input.workingDays) ? input.workingDays : [input.workingDays]).map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
+      const targetHours = Number(input.targetHours || 7);
+      check(targetHours >= 1 && targetHours <= 24, "Choose a workday target between 1 and 24 hours.", 400);
+      await ops.settings.updateOne({ _id: "attendance" }, { $set: { start: input.start, grace: Number(input.grace), workingDays, targetHours, updatedAt: now, updatedBy: id } }, { upsert: true });
       break;
     case "checkIn": {
       const wfh = await ops.requests.findOne({ user: id, type: "WFH", status: "Approved", start: { $lte: today }, end: { $gte: today } });
@@ -241,6 +299,7 @@ async function mutate(request, actor) {
       check(access.projects);
       await ops.clients.insertOne({ _id: randomUUID(), name: field(input.name), owner: id, ...record });
       break;
+    case "updateProject":
     case "project": {
       check(access.projects);
       const client = await ops.clients.findOne({ _id: field(input.client), ...(access.accounts ? {} : { owner: id }) });
@@ -248,9 +307,18 @@ async function mutate(request, actor) {
       const members = Array.isArray(input.members) ? [...new Set(input.members)] : [];
       check(members.length <= 50, "Select up to 50 team members.", 400);
       await Promise.all(members.map(activeUser));
-      await ops.projects.insertOne({ _id: randomUUID(), name: field(input.name), client: client._id, manager: id, members, deadline: date(input.deadline), ...record });
+      const changes = { name: field(input.name), client: client._id, ...planning(),
+        description: typeof input.description === "string" ? input.description.slice(0, 2000).trim() : "",
+        state: ["Planned", "Active", "On hold", "Completed"].includes(input.state) ? input.state : "Active",
+      };
+      if (input.action === "updateProject") {
+        await update(ops.projects, { _id: key(), ...(access.accounts ? {} : { manager: id }) }, changes);
+      } else {
+        await ops.projects.insertOne({ _id: randomUUID(), ...changes, manager: id, members, ...record });
+      }
       break;
     }
+    case "updateTask":
     case "task": {
       check(access.projects);
       const project = await ops.projects.findOne({ _id: field(input.project), ...(access.accounts ? {} : { manager: id }) });
@@ -258,8 +326,20 @@ async function mutate(request, actor) {
       await activeUser(input.assignee);
       check(project.members.includes(input.assignee), "Choose a member of this project.", 400);
       check(["Low", "Normal", "High"].includes(input.priority), "Choose a task priority.", 400);
-      await ops.tasks.insertOne({ _id: randomUUID(), project: project._id, name: field(input.name), assignee: input.assignee,
-        detail: field(input.detail, 2000), deadline: date(input.deadline), priority: input.priority, status: "To Do", ...record });
+      const supervisor = input.supervisor || project.manager;
+      if (supervisor !== project.manager) {
+        await activeUser(supervisor);
+        check(project.members.includes(supervisor) && supervisor !== input.assignee, "Choose a different team member as supervisor.", 400);
+      }
+      const estimate = input.estimate ? minutes(input.estimate) : null;
+      check(!input.estimate || estimate, "Enter a positive time estimate in hours.", 400);
+      const changes = { name: field(input.name), assignee: input.assignee, supervisor, estimate,
+        detail: field(input.detail, 2000), priority: input.priority, ...planning() };
+      if (input.action === "updateTask") {
+        await update(ops.tasks, { _id: key(), project: project._id }, changes);
+      } else {
+        await ops.tasks.insertOne({ _id: randomUUID(), project: project._id, ...changes, status: "To Do", ...record });
+      }
       break;
     }
     case "moveTask": {
@@ -267,10 +347,63 @@ async function mutate(request, actor) {
       check(task);
       const project = await ops.projects.findOne({ _id: task.project, ...projectScope(actor) });
       check(project);
-      check(taskTransition(task.status, input.status, access.accounts || project.manager === id, task.assignee === id));
+      check(taskTransition(task.status, input.status, access.accounts || project.manager === id || (task.supervisor === id && task.assignee !== id), task.assignee === id));
       await update(ops.tasks, { _id: task._id, status: task.status }, { status: input.status });
       break;
     }
+    case "startTimer": {
+      const task = await findTask(input.task);
+      check(task.assignee === id || access.accounts);
+      check(task.status !== "Completed", "This task is already completed.", 400);
+      await ops.timers.insertOne({ _id: id, task: task._id, project: task.project, title: task.name, startedAt: now });
+      break;
+    }
+    case "stopTimer": {
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const timer = await ops.timers.findOne({ _id: id }, { session });
+          check(timer, "No timer is running.", 409);
+          const duration = Math.max(1, Math.round((+now - +timer.startedAt) / 60000));
+          check(duration <= 1440, "This timer exceeds 24 hours. Discard it and submit a manual entry for review.", 400);
+          await ops.time_entries.insertOne({ _id: id + ":" + +timer.startedAt, user: id, task: timer.task, project: timer.project, title: timer.title,
+            day: dhakaDate(timer.startedAt), duration, startedAt: timer.startedAt, stoppedAt: now, status: "Tracked", ...record }, { session });
+          await ops.timers.deleteOne({ _id: id }, { session });
+        });
+      } finally {
+        await session.endSession();
+      }
+      break;
+    }
+    case "discardTimer":
+      await ops.timers.deleteOne({ _id: id });
+      break;
+    case "manualTime": {
+      const task = await findTask(input.task);
+      check(task.assignee === id || access.accounts);
+      const day = date(input.day);
+      const duration = minutes(input.hours);
+      check(day <= today && duration && duration <= 1440, "Enter a past or current date and up to 24 hours.", 400);
+      const detail = field(input.detail, 1000);
+      const entryId = randomUUID();
+      await ops.time_entries.insertOne({ _id: entryId, user: id, task: task._id, project: task.project, title: task.name,
+        day, duration, detail, status: "Pending", ...record });
+      if (process.env.OPS_REVIEW_EMAIL) {
+        try {
+          await sendWorkspaceMail({ to: process.env.OPS_REVIEW_EMAIL, subject: "Manual time entry awaiting review",
+            text: "An employee submitted a manual time entry. Open the Time tab to review it. " + workspaceOrigin() + "/admin/" });
+        } catch {
+          console.error("Manual time review email could not be sent");
+        }
+      }
+      break;
+    }
+    case "reviewTime":
+      check(access.accounts);
+      check(["Approved", "Rejected"].includes(input.status), "Choose a review decision.", 400);
+      await update(ops.time_entries, { _id: key(), status: "Pending", user: { $ne: id } },
+        { status: input.status, decision: field(input.detail, 1000), reviewedAt: now });
+      break;
     case "payroll": {
       check(access.payroll);
       const employee = await activeUser(input.user);
@@ -294,11 +427,23 @@ async function mutate(request, actor) {
       await update(ops.payroll, { _id: payroll._id, status: payroll.status }, changes);
       break;
     }
+    case "generatePayslip": {
+      check(access.payroll);
+      const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
+      check(payroll);
+      if (!payroll.invoiceNumber) {
+        const invoiceNumber = "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
+        const invoicePdf = payslip({ ...payroll, invoiceNumber });
+        await ops.payroll.updateOne({ _id: payroll._id, invoiceNumber: { $exists: false } },
+          { $set: { invoiceNumber, invoicePdf, generatedAt: now, generatedBy: id } });
+      }
+      break;
+    }
     case "payslip": {
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] },
         ...(access.payroll ? {} : { user: id }) });
-      check(payroll);
-      return new Response(payslip(payroll), { headers: {
+      check(payroll?.invoiceNumber || payroll?.delivery === "Sent", "Generate the payslip invoice first.", 409);
+      return new Response(payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll), { headers: {
         "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
         "Content-Disposition": 'attachment; filename="payslip-' + payroll.period + '.pdf"',
       } });
@@ -307,7 +452,7 @@ async function mutate(request, actor) {
       check(access.people);
       check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Payroll email is not configured.", 503);
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
-      check(payroll);
+      check(payroll?.invoiceNumber, "Generate the payslip invoice first.", 409);
       const employee = await activeUser(payroll.user);
       check(employee.emailVerifiedAt, "Verify the employee work email first.", 400);
       const claimed = await ops.payroll.updateOne(
@@ -315,13 +460,10 @@ async function mutate(request, actor) {
         { $set: { delivery: "Sending", deliveryAttemptAt: now, deliveryBy: id }, $inc: { deliveryAttempts: 1 } },
       );
       check(claimed.matchedCount, "This payslip was already submitted for delivery.", 409);
-      const transport = nodemailer.createTransport({ service: "gmail", auth: {
-        user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS,
-      } });
       try {
-        await transport.sendMail({ from: process.env.EMAIL_FROM || process.env.EMAIL_USER, to: employee.email,
+        await sendWorkspaceMail({ to: employee.email,
           subject: "Decors Digital payslip, " + payroll.period, text: "Your approved payslip is attached.",
-          attachments: [{ filename: "payslip-" + payroll.period + ".pdf", content: payslip(payroll) }],
+          attachments: [{ filename: "payslip-" + payroll.period + ".pdf", content: payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll) }],
         });
       } catch (error) {
         if (["EAUTH", "EENVELOPE"].includes(error.code)) {
@@ -332,15 +474,43 @@ async function mutate(request, actor) {
       await ops.payroll.updateOne({ _id: payroll._id }, { $set: { delivery: "Sent", sentAt: new Date() } });
       break;
     }
+    case "downloadAttachment": {
+      const message = await ops.messages.findOne({ _id: key() });
+      check(message?.attachment, "Attachment unavailable.", 404);
+      if (message.channel === "project") check(await findProject(message.room));
+      else if (message.channel === "client") check(await ops.projects.findOne({ client: message.room, ...projectScope(actor) }));
+      else check(message.channel === "team" || message.participants?.includes(id));
+      return new Response(Buffer.from(message.attachment.data, "base64"), { headers: {
+        "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "attachment; filename=" + encodeURIComponent(message.attachment.name),
+
+        "Cache-Control": "private, no-store",
+      } });
+    }
     case "message": {
+      const room = await messageRoom();
+      let attachment;
+      if (input.attachment) {
+        const name = field(input.attachment.name, 120);
+        const encoded = field(input.attachment.data, 1398104);
+        check(/^[A-Za-z0-9 ._()-]+\.(pdf|png|jpe?g|webp|txt|csv)$/i.test(name) &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) && Buffer.from(encoded, "base64").length <= 1048576,
+          "Attach a PDF, image, TXT, or CSV file up to 1 MB.", 400);
+        attachment = { name, data: encoded };
+      }
+      const message = { _id: randomUUID(), sender: id, senderName: actor.name,
+        body: attachment && !input.body?.trim() ? "" : field(input.body, 4000), ...(attachment ? { attachment } : {}), ...record };
+      if (room) {
+        await ops.messages.insertOne({ ...message, ...room });
+        break;
+      }
       const recipientId = field(input.recipient);
       const prior = await ops.messages.findOne({ participants: { $all: [id, recipientId] }, sender: recipientId });
       const recipient = prior && !recipientId.startsWith("ops:")
         ? { _id: recipientId, name: prior.senderName }
         : await activeUser(recipientId);
       check(recipient._id !== id, "Choose another team member.", 400);
-      await ops.messages.insertOne({ _id: randomUUID(), participants: [id, recipient._id], sender: id, senderName: actor.name,
-        recipientName: recipient.name, body: field(input.body, 4000), ...record });
+      await ops.messages.insertOne({ ...message, participants: [id, recipient._id], recipientName: recipient.name });
       break;
     }
     default:
@@ -356,7 +526,11 @@ async function handle(request, write) {
       if (response) return response;
       return Response.json({ ok: true });
     }
-    return Response.json(await snapshot(actor), { headers: { "Cache-Control": "private, no-store" } });
+    const query = new URL(request.url).searchParams;
+    const result = query.has("attendanceUser")
+      ? await attendanceHistory(actor, query.get("attendanceUser"))
+      : await snapshot(actor);
+    return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });
     if (error instanceof RequestError) return Response.json({ message: error.message }, { status: error.status });

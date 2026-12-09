@@ -14,6 +14,12 @@ try {
     db.collection("ops_tasks").createIndex({ project: 1, createdAt: -1 }),
     db.collection("ops_payroll").createIndex({ user: 1, status: 1, createdAt: -1 }),
     db.collection("ops_messages").createIndex({ participants: 1, createdAt: -1 }),
+    db.collection("ops_messages").createIndex({ channel: 1, room: 1, createdAt: -1 }),
+    db.collection("ops_time_entries").createIndex({ user: 1, createdAt: -1 }),
+    db.collection("ops_time_entries").createIndex({ project: 1, status: 1, task: 1 }),
+    db.collection("ops_time_entries").createIndex({ status: 1, createdAt: -1 }),
+    db.collection("ops_attendance").createIndex({ user: 1, day: -1 }),
+    client.db("decors_digital").collection("users").createIndex({ confirmationHash: 1 }, { sparse: true }),
   ]);
   console.log("Internal operations indexes are ready.");
 } finally {

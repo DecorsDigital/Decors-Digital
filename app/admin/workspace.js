@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, Icon } from "./workspace-ui";
+import AttendanceMap from "./attendance-map";
 import styles from "./workspace.module.css";
 
 const endpoint = "/api/admin/operations/";
@@ -11,6 +12,7 @@ const bdt = new Intl.NumberFormat("en-BD", { style: "currency", currency: "BDT" 
 const clock = new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit" });
 const descriptions = {
   Overview: "Track your work and see what needs your attention.",
+  Time: "Track time on assigned tasks and review manual entries.",
   Attendance: "Check in, check out, and review recorded working hours.",
   Requests: "Submit leave, WFH, or overtime and track decisions.",
   Projects: "Organize client work and move tasks through review.",
@@ -23,8 +25,8 @@ const descriptions = {
 const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", employee: "Employee" };
 
 function Field({ name, label, options, multiple, type = "text", required = true, ...props }) {
-  return <label>{label}{options ? <select name={name} required={required} multiple={multiple} defaultValue={multiple ? [] : ""}>
-    {!multiple && <option value="">Select {label.toLowerCase()}</option>}
+  return <label>{label}{options ? <select name={name} required={required} multiple={multiple} defaultValue={props.defaultValue ?? (multiple ? [] : "")}>
+    {!multiple && !options.some((option) => Array.isArray(option) && option[0] === "") && <option value="">Select {label.toLowerCase()}</option>}
     {options.map((option) => {
       const [value, text] = Array.isArray(option) ? option : [option, option];
       return <option key={value} value={value}>{text}</option>;
@@ -40,14 +42,29 @@ function Expandable({ title, children }) {
   return <details className={styles.expandable}><summary>{title}</summary><div>{children}</div></details>;
 }
 
-function Form({ action, submit, children, label }) {
+function Form({ action, submit, children, label, keepValues = false }) {
   return <form className={styles.form} onSubmit={async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     const values = Object.fromEntries(data);
     if (data.has("members")) values.members = data.getAll("members");
-    if (await submit({ ...values, action })) form.reset();
+    if (data.has("workingDays")) values.workingDays = data.getAll("workingDays");
+    const file = data.get("attachment");
+    delete values.attachment;
+    if (file?.size > 1048576) {
+      await submit({ action, fileError: true });
+      return;
+    }
+    if (file?.size) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let index = 0; index < bytes.length; index += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
+      }
+      values.attachment = { name: file.name.replace(/[^a-zA-Z0-9 ._()-]/g, "_"), data: btoa(binary) };
+    }
+    if (await submit({ ...values, action }) && !keepValues) form.reset();
   }}>{children}<button className={styles.primary}>{label}</button></form>;
 }
 
@@ -63,7 +80,10 @@ export default function Workspace() {
   const [projectId, setProjectId] = useState("");
   const [taskSearch, setTaskSearch] = useState("");
   const [navOpen, setNavOpen] = useState(false);
-  const [thread, setThread] = useState("");
+  const [thread, setThread] = useState("team");
+  const [editingTask, setEditingTask] = useState("");
+  const [attendancePerson, setAttendancePerson] = useState("");
+  const [attendanceHistory, setAttendanceHistory] = useState(null);
   const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
@@ -75,6 +95,19 @@ export default function Workspace() {
 
   useEffect(() => { load().catch((failure) => setError(failure.message)); }, [load]);
   useEffect(() => {
+    if (tab !== "Attendance") return;
+    const controller = new AbortController();
+    setAttendanceHistory(null);
+    fetch(endpoint + "?attendanceUser=" + encodeURIComponent(attendancePerson), { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message);
+        setAttendanceHistory({ ...result, person: attendancePerson });
+      })
+      .catch((failure) => { if (failure.name !== "AbortError") setError(failure.message); });
+    return () => controller.abort();
+  }, [tab, attendancePerson, data]);
+  useEffect(() => {
     if (tab !== "Messages") return;
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") load().catch((failure) => setError(failure.message));
@@ -84,6 +117,10 @@ export default function Workspace() {
 
   async function submit(input) {
     if (busy) return false;
+    if (input.fileError) {
+      setError("Attach a file up to 1 MB.");
+      return false;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -92,11 +129,11 @@ export default function Workspace() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       });
       if (!response.ok) throw new Error((await response.json()).message);
-      if (input.action === "payslip") {
+      if (["payslip", "downloadAttachment"].includes(input.action)) {
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement("a");
         link.href = url;
-        link.download = "payslip-" + input.id.slice(0, 7) + ".pdf";
+        link.download = input.action === "payslip" ? "payslip-" + input.id.slice(0, 7) + ".pdf" : input.filename;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } else {
@@ -122,7 +159,7 @@ export default function Workspace() {
     {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
   </Panel></main>;
 
-  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances } = data;
+  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals } = data;
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || "Team member";
@@ -131,15 +168,29 @@ export default function Workspace() {
   const myTasks = tasks.filter((task) => task.assignee === me.id && task.status !== "Completed");
   const project = projects.find((item) => item._id === projectId) || projects[0];
   const manages = project && (access.accounts || me.id === project.manager);
-  const priorContacts = [...new Map(messages.filter((item) => item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
+  const priorContacts = [...new Map(messages.filter((item) => item.participants && item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
     .map((item) => [item.sender, item.senderName])).entries()];
   const board = tasks.filter((task) => task.project === project?._id && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
-  const tabs = ["Overview", "Attendance", "Requests", "Projects", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
+  const visibleAttendancePerson = (access.people && people.find((person) => person._id === attendancePerson)) || me;
+  const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
+  const attendanceReady = attendanceHistory?.person === attendancePerson ? attendanceHistory : null;
+  const loggedMinutes = new Map(taskTotals.map((item) => [item._id, item.minutes]));
+  const projectMembers = employeeOptions.filter(([id]) => project?.members.includes(id));
+  const canReviewTask = (task) => manages || (task.supervisor === me.id && task.assignee !== me.id);
+  const taskDraft = board.find((task) => task._id === editingTask);
+  const chatProjects = projects.map((item) => ["project:" + item._id, item.name]);
+  const chatClients = clients.filter((item) => projects.some((project) => project.client === item._id)).map((item) => ["client:" + item._id, item.name]);
+  const channel = thread === "team" ? "team" : thread.split(":")[0];
+  const room = thread.slice(channel.length + 1);
+  const chatMessages = messages.filter((item) => item.channel
+    ? item.channel === channel && (channel === "team" || item.room === room)
+    : channel === "direct" && item.participants.includes(room)).reverse();
+  const tabs = ["Overview", "Attendance", "Requests", "Projects", "Time", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
   return <div className={styles.shell}>
     <aside className={styles.sidebar}>
       <div className={styles.sideHeader}><Brand /><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
-      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name} />{name}</button>)}
+      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} />{name}{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
         {access.finance && <a href="https://decorsdigital.com/admin/expenses/"><Icon name="Finance" />Finance tracker<Icon name="Arrow" /></a>}
       </nav>
       <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
@@ -164,11 +215,17 @@ export default function Workspace() {
           </button>)}</div>
           <Panel title="My upcoming work"><Rows items={[...myTasks].sort((a, b) => a.deadline.localeCompare(b.deadline)).slice(0, 5)} empty="No open tasks assigned to you." render={(task) => <div className={styles.row}><div><strong>{task.name}</strong><p>Due {task.deadline}</p></div><span className={styles.status} data-status={task.status}>{task.status}</span></div>} /></Panel>
         </>}
-        {tab === "Attendance" && <Panel title="Attendance history"><Rows items={attendance} empty="No attendance recorded." render={(entry) => <div className={styles.row}>
-          <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
-          <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
-            {entry.checkOut && <p>{((new Date(entry.checkOut) - new Date(entry.checkIn)) / 3600000).toFixed(2)} hours</p>}</div>
-        </div>} /></Panel>}
+        {tab === "Attendance" && <>
+          <Panel title="Attendance activity">
+            {access.people && <label>Employee<select value={attendancePerson} onChange={(event) => setAttendancePerson(event.target.value)}><option value="">My attendance</option>{employeeOptions.filter(([id]) => id !== me.id).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>}
+            {attendanceReady ? <AttendanceMap today={today} employee={attendanceEmployee} attendance={attendanceReady.attendance} requests={attendanceReady.leave} policy={settings} /> : <p role="status">Loading attendance activity…</p>}
+          </Panel>
+          <Panel title="Attendance history"><Rows items={attendanceReady?.attendance || []} empty="No attendance recorded." render={(entry) => <div className={styles.row}>
+            <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
+            <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
+              {entry.checkOut && <p>{((new Date(entry.checkOut) - new Date(entry.checkIn)) / 3600000).toFixed(2)} hours</p>}</div>
+          </div>} /></Panel>
+        </>}
         {tab === "Requests" && <>
           {access.people && <Panel title="Annual leave entitlement"><Form action="leaveEntitlement" submit={submit} label="Set entitlement">
             <Field name="user" label="Employee" options={employeeOptions} /><Field name="days" label="Days this calendar year" type="number" min="0" max="366" step="0.5" />
@@ -193,7 +250,7 @@ export default function Workspace() {
             <Expandable title="New client"><Form action="client" submit={submit} label="Create client"><Field name="name" label="Client name" /></Form></Expandable>
             <Expandable title="New project"><Form action="project" submit={submit} label="Create project">
               <Field name="name" label="Project name" /><Field name="client" label="Client" options={clients.map((client) => [client._id, client.name])} />
-              <Field name="deadline" label="Deadline" type="date" /><Field name="members" label="Team members" options={employeeOptions} multiple required={false} />
+              <Field name="description" label="Description" required={false} /><Field name="start" label="Start date" type="date" /><Field name="deadline" label="Due date" type="date" /><Field name="members" label="Team members" options={employeeOptions} multiple required={false} />
             </Form></Expandable>
           </div>}
           <Panel title="Project board">
@@ -202,11 +259,23 @@ export default function Workspace() {
                 <label>Project<select value={project._id} onChange={(event) => setProjectId(event.target.value)}>{projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name} / {item.name}</option>)}</select></label>
                 <label>Search tasks<input type="search" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} /></label>
               </div>
-              {manages && <details><summary>Assign a task</summary><Form action="task" label="Create task" submit={(values) => submit({ ...values, project: project._id })}>
-                <Field name="name" label="Task title" /><Field name="detail" label="Description" maxLength={2000} />
-                <Field name="assignee" label="Assignee" options={employeeOptions.filter(([id]) => project.members.includes(id))} />
-                <Field name="priority" label="Priority" options={["Low", "Normal", "High"]} /><Field name="deadline" label="Deadline" type="date" />
-              </Form></details>}
+              <div className={styles.row}><div><strong>{project.state || "Active"}</strong><p>{project.start || "Start date not set"} · Due {project.deadline}</p></div><button onClick={() => { setThread("project:" + project._id); setTab("Messages"); }}>Project chat</button></div>
+              {project.description && <p>{project.description}</p>}
+              {manages && <details key={project._id}><summary>Edit project details</summary>
+                <Form action="updateProject" keepValues label="Save project" submit={(values) => submit({ ...values, id: project._id, client: project.client })}>
+                  <Field name="name" label="Project name" defaultValue={project.name} />
+                  <Field name="description" label="Description" required={false} defaultValue={project.description} />
+                  <Field name="start" label="Start date" type="date" defaultValue={project.start} />
+                  <Field name="deadline" label="Due date" type="date" defaultValue={project.deadline} />
+                  <Field name="state" label="Project status" defaultValue={project.state || "Active"} options={["Planned", "Active", "On hold", "Completed"]} />
+                </Form>
+              </details>}
+              {manages && <details><summary>Assign a task</summary><TaskForm project={project} projectMembers={projectMembers} submit={submit} /></details>}
+              {manages && taskDraft && <Panel title="Edit task"><TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
+                const saved = await submit(values);
+                if (saved) setEditingTask("");
+                return saved;
+              }} /><button onClick={() => setEditingTask("")}>Cancel</button></Panel>}
               <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
                 const column = board.filter((task) => task.status === status);
                 return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
@@ -214,11 +283,19 @@ export default function Workspace() {
                 }} onDrop={(event) => {
                   event.preventDefault();
                   const task = board.find((item) => item._id === event.dataTransfer.getData("application/x-decors-task"));
-                  if (task && taskTransition(task.status, status, manages, task.assignee === me.id)) submit({ action: "moveTask", id: task._id, status });
+                  if (task && taskTransition(task.status, status, canReviewTask(task), task.assignee === me.id)) submit({ action: "moveTask", id: task._id, status });
                 }}><h3>{status} <span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
-                  const moves = statuses.filter((to) => taskTransition(task.status, to, manages, task.assignee === me.id));
+                  const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), task.assignee === me.id));
                   return <article draggable={moves.length > 0} onDragStart={(event) => event.dataTransfer.setData("application/x-decors-task", task._id)}>
-                    <strong>{task.name}</strong><p>{task.detail}</p><p className={styles.muted}>{personName(task.assignee)} · {task.priority} · {task.deadline}</p>
+                    <strong>{task.name}</strong><p>{task.detail}</p><p className={styles.muted}>{personName(task.assignee)} · {task.priority}</p>
+                    <p className={styles.muted}>{task.start ? "Starts " + task.start + " · " : ""}Due {task.deadline}</p>
+                    <p className={styles.muted}>Supervisor: {personName(task.supervisor || project.manager)}</p>
+                    <p className={styles.muted}>Logged {formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) + " estimated" : ""}</p>
+                    {task.deadline < today && task.status !== "Completed" && <span className={styles.status} data-status="Rejected">Overdue</span>}
+                    <div className={styles.actions}>
+                      {manages && <button onClick={() => setEditingTask(task._id)}>Edit</button>}
+                      {task.assignee === me.id && task.status !== "Completed" && !timer && <button onClick={() => submit({ action: "startTimer", task: task._id })}>Start timer</button>}
+                    </div>
                     {moves.length > 0 && <label>Move task<select value="" onChange={(event) => submit({ action: "moveTask", id: task._id, status: event.target.value })}>
                       <option value="" disabled>Select status</option>{moves.map((to) => <option key={to}>{to}</option>)}
                     </select></label>}
@@ -227,6 +304,26 @@ export default function Workspace() {
               })}</div>
             </> : <p className={styles.muted}>No projects available.</p>}
           </Panel>
+        </>}
+        {tab === "Time" && <>
+          <Panel title="Task timer">{timer ? <>
+            <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} /></div>
+            <div className={styles.actions}><button className={styles.primary} onClick={() => submit({ action: "stopTimer" })}>Stop and save</button><button onClick={() => window.confirm("Discard this running timer?") && submit({ action: "discardTimer" })}>Discard timer</button></div>
+          </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name])} /></Form>}</Panel>
+          <Panel title="Manual time entry"><Form action="manualTime" submit={submit} label="Submit for admin review">
+            <Field name="task" label="Task" options={tasks.filter((item) => item.assignee === me.id || access.accounts).map((item) => [item._id, item.name])} />
+            <Field name="day" label="Work date" type="date" max={today} defaultValue={today} />
+            <Field name="hours" label="Hours worked" type="number" min="0.02" max="24" step="0.01" />
+            <Field name="detail" label="Reason for manual entry" maxLength={1000} />
+          </Form></Panel>
+          <Panel title={access.accounts ? "Time entries and approvals" : "My time entries"}><Rows items={timeEntries} empty="No time entries yet." render={(entry) => <>
+            <div className={styles.row}><strong>{entry.title} · {formatDuration(entry.duration)}</strong><span className={styles.status} data-status={entry.status}>{entry.status}</span></div>
+            <p>{entry.day} · {personName(entry.user)}</p>{entry.detail && <p>{entry.detail}</p>}{entry.decision && <p>{entry.decision}</p>}
+            {access.accounts && entry.status === "Pending" && entry.user !== me.id && <Form action="reviewTime" label="Save decision" submit={(values) => submit({ ...values, id: entry._id })}>
+              <Field name="status" label="Decision" options={["Approved", "Rejected"]} />
+              <Field name="detail" label="Review note" maxLength={1000} />
+            </Form>}
+          </>} /></Panel>
         </>}
         {tab === "Payroll" && <>
           {access.payroll && <Panel title="Create payroll draft"><Form action="payroll" submit={submit} label="Create draft">
@@ -239,25 +336,35 @@ export default function Workspace() {
             const available = ["Approved", "Paid"].includes(item.status);
             return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
               <p>Net pay {bdt.format(item.net / 100)}</p>
+              {item.invoiceNumber && <p>Invoice {item.invoiceNumber}</p>}
               {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
               <div className={styles.actions}>
-                {available && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
-                {available && access.people && !["Sent", "Sending"].includes(item.delivery) && <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
+                {available && access.payroll && !item.invoiceNumber && <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>Generate payslip invoice</button>}
+                {available && (item.invoiceNumber || item.delivery === "Sent") && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
+                {available && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) && <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}
               </div>
               {next === "Paid" && access.pay && <Form action="payrollStatus" label="Mark paid" submit={(values) => submit({ ...values, id: item._id, status: next })}><Field name="reference" label="Payment reference" /></Form>}
             </>;
           }} /></Panel>
         </>}
-        {tab === "Messages" && <Panel title="Direct messages">
-          <label>Team member<select value={thread} onChange={(event) => setThread(event.target.value)}>
-            <option value="">Select a conversation</option>{employeeOptions.filter(([id]) => id !== me.id).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            {priorContacts.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        {tab === "Messages" && <Panel title="Workspace chat">
+          <label>Channel<select value={thread} onChange={(event) => setThread(event.target.value)}>
+            <option value="team">General · All employees</option>
+            <optgroup label="Projects">{chatProjects.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
+            <optgroup label="Clients">{chatClients.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
+            <optgroup label="Direct messages">{[...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => <option key={id} value={"direct:" + id}>{name}</option>)}</optgroup>
           </select></label>
-          {thread && <><Rows items={messages.filter((item) => item.participants.includes(thread)).reverse()} empty="No messages yet." render={(item) => <>
-            <strong>{item.senderName}</strong><p className={styles.message}>{item.body}</p><small>{dhakaDateLabel(item.createdAt)} · {clock.format(new Date(item.createdAt))}</small>
-          </>} />
-          <Form action="message" label="Send message" submit={(values) => submit({ ...values, recipient: thread })}><Field name="body" label="Message" maxLength={4000} /></Form></>}
+          <div className={styles.chatHistory} aria-label="Messages"><Rows items={chatMessages} empty="No messages in this channel yet." render={(item) => <>
+            <strong>{item.senderName}</strong><p className={styles.message}>{item.body}</p>
+            {item.attachment && <button onClick={() => submit({ action: "downloadAttachment", id: item._id, filename: item.attachment.name })}>Download {item.attachment.name}</button>}
+            <small>{dhakaDateLabel(item.createdAt)} · {clock.format(new Date(item.createdAt))}</small>
+          </>} /></div>
+          <Form key={thread} action="message" label="Send" submit={(values) => submit(channel === "direct"
+            ? { ...values, recipient: room } : { ...values, channel, room })}>
+            <Field name="body" label="Message" maxLength={4000} required={false} />
+            <label>Attachment (up to 1 MB)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" /></label>
+          </Form>
         </Panel>}
         {tab === "People" && <>
           {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
@@ -269,7 +376,7 @@ export default function Workspace() {
           <Panel title="Pending registrations"><Rows items={people.filter((person) => person.registrationStatus === "pending")} empty="No registrations waiting for review." render={(person) => <>
             <div className={styles.row}><strong>{person.name}</strong><span className={styles.status} data-status="Pending">Pending review</span></div>
             <p>{person.email} · {person.designation} · {person.department}</p>
-            <p>{person.phone} · Joining {person.joined}</p>
+            <p>{person.phone} · Joining {person.joined} · {person.emailVerifiedAt ? "Email confirmed" : "Awaiting email confirmation"}</p>
             <details><summary>Contact details</summary><p>{person.address || "No address provided"}</p><p>{person.emergencyContact || "No emergency contact provided"}</p></details>
             <Form action="reviewRegistration" label="Save decision" submit={(values) => submit({ ...values, id: person._id, verified: values.verified === "on" })}>
               <Field name="decision" label="Decision" options={[["approved", "Approve employee"], ["declined", "Decline registration"]]} />
@@ -301,6 +408,8 @@ export default function Workspace() {
         {tab === "Settings" && <Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
           <Field name="start" label="Office start time in Dhaka" type="time" defaultValue={settings?.start} />
           <Field name="grace" label="Grace period in minutes" type="number" min="0" max="180" defaultValue={settings?.grace} />
+          <Field name="targetHours" label="Workday target hours" type="number" min="1" max="24" step="0.25" defaultValue={settings?.targetHours || 7} />
+          <Field name="workingDays" label="Scheduled workdays" options={["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, index) => [String(index), name])} multiple required={false} defaultValue={(settings?.workingDays || []).map(String)} />
         </Form></Panel>}
       </fieldset>
     </main>
@@ -309,4 +418,32 @@ export default function Workspace() {
 
 function dhakaDateLabel(timestamp) {
   return new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", dateStyle: "medium" }).format(new Date(timestamp));
+}
+
+function formatDuration(mins) {
+  return Math.floor(mins / 60) + "h " + mins % 60 + "m";
+}
+
+function TimerClock({ start }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
+  return <strong className={styles.timer}>{[Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":")}</strong>;
+}
+
+function TaskForm({ project, projectMembers, task, submit }) {
+  return <Form action={task ? "updateTask" : "task"} label={task ? "Save task" : "Create task"}
+    submit={(values) => submit({ ...values, project: project._id, ...(task ? { id: task._id } : {}) })}>
+    <Field name="name" label="Task title" defaultValue={task?.name} />
+    <Field name="detail" label="Description" maxLength={2000} defaultValue={task?.detail} />
+    <Field name="assignee" label="Assignee" options={projectMembers} defaultValue={task?.assignee} />
+    <Field name="supervisor" label="Supervisor" options={[["", "Project manager"], ...projectMembers]} required={false} defaultValue={task?.supervisor === project.manager ? "" : task?.supervisor} />
+    <Field name="priority" label="Priority" options={["Low", "Normal", "High"]} defaultValue={task?.priority || "Normal"} />
+    <Field name="start" label="Start date" type="date" defaultValue={task?.start || project.start} />
+    <Field name="deadline" label="Due date" type="date" defaultValue={task?.deadline} />
+    <Field name="estimate" label="Estimated hours" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
+  </Form>;
 }

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { AuthFrame } from "../../workspace-ui";
+import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
 import styles from "../../workspace.module.css";
 
 const fields = [
@@ -27,6 +28,10 @@ export default function EmployeeSignup() {
       setError("The passwords do not match.");
       return;
     }
+    if (!strongPassword(values.password)) {
+      setError("Use 8 or more characters with uppercase, lowercase, a number, and a special character.");
+      return;
+    }
     setBusy(true);
     try {
       const response = await fetch("/api/auth/employee-signup/", {
@@ -46,12 +51,15 @@ export default function EmployeeSignup() {
     description={done || "Enter your details using your work email. HR will review your registration before you can sign in."}>
     {done ? <a className={styles.primary} href="/admin/auth/signin/">Back to sign in</a> :
       <form onSubmit={submit} className={styles.authForm}>
+        <label>Country code<select name="countryCode" defaultValue="+880" required>
+          {countryCodes.map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+        </select></label>
         {fields.map(([name, label, type, autoComplete, maxLength]) => <label key={name}>{label}
           <input {...{ name, type, autoComplete, maxLength }} required={!["address", "emergencyContact"].includes(name)} />
         </label>)}
-        <label>Password<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={72} required /></label>
-        <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" minLength={12} maxLength={72} required /></label>
-        <p className={styles.authWide}>Use at least 12 characters.</p>
+        <label>Password<input name="password" type="password" autoComplete="new-password" minLength={8} maxLength={72} required /></label>
+        <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" minLength={8} maxLength={72} required /></label>
+        <p className={styles.authWide}>Use at least 8 characters, with uppercase, lowercase, a number, and a special character.</p>
         {error && <p className={styles.alert + " " + styles.authWide} role="alert">{error}</p>}
         <button className={styles.primary + " " + styles.authWide} disabled={busy}>{busy ? "Submitting…" : "Submit registration"}</button>
         <p className={styles.authWide}>Already registered? <a href="/admin/auth/signin/">Sign in</a></p>

@@ -1,9 +1,12 @@
 import bcrypt from "bcryptjs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import clientPromise from "../../../utils/mongodb";
 
+import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
+import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+
 const reply = (message, status) => Response.json({ message }, { status });
-const submitted = "If the address is eligible, HR will review your registration. You can sign in once your account is approved.";
+const submitted = "If the address is eligible, check your inbox for a confirmation link. HR can approve your account after you confirm.";
 const limits = { name: 120, email: 160, phone: 40, designation: 120, department: 120, joined: 10 };
 
 export async function POST(request) {
@@ -30,9 +33,14 @@ export async function POST(request) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(profile.joined) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== profile.joined) {
     return reply("Enter a valid joining date.", 400);
   }
-  if (typeof data.password !== "string" || data.password.length < 12 || Buffer.byteLength(data.password) > 72) {
-    return reply("Use a password of at least 12 characters and no more than 72 bytes.", 400);
+  if (!strongPassword(data.password)) {
+    return reply("Use 8 or more characters with uppercase, lowercase, a number, and a special character.", 400);
   }
+  if (!countryCodes.some(([code]) => code === data.countryCode) || !/^[0-9 ()-]+$/.test(profile.phone)) {
+    return reply("Choose a country code and enter a valid phone number.", 400);
+  }
+  profile.phone = data.countryCode + profile.phone.replace(/[^0-9]/g, "").replace(/^0+/, "");
+  if (!/^\+[1-9][0-9]{7,14}$/.test(profile.phone)) return reply("Enter a valid phone number.", 400);
   for (const key of ["address", "emergencyContact"]) {
     if (typeof data[key] === "string") profile[key] = data[key].trim().slice(0, 300);
   }
@@ -53,15 +61,34 @@ export async function POST(request) {
     const users = db.collection("users");
     const filter = { $or: [{ email }, { username: email }] };
     if (email === process.env.ADMIN_USERNAME?.toLowerCase() ||
-        await users.findOne(filter, { projection: { _id: 1 } }) ||
         await db.collection("admins").findOne(filter, { projection: { _id: 1 } })) return reply(submitted, 202);
 
-    await users.insertOne({
-      ...profile, _id: "ops:" + email, username: email, email,
-      password: await bcrypt.hash(data.password, 12),
-      workspaceAccount: true, role: "user", workspaceRole: "employee",
-      isActive: false, registrationStatus: "pending", createdAt: now,
-    });
+    const existing = await users.findOne(filter);
+    const token = randomBytes(32).toString("hex");
+    const verification = {
+      confirmationHash: createHash("sha256").update(token).digest("hex"),
+      confirmationExpiresAt: new Date(+now + 86400000),
+    };
+    if (existing) {
+      if (!existing.workspaceAccount || existing.registrationStatus !== "pending" || existing.emailVerifiedAt ||
+          !await bcrypt.compare(data.password, existing.password)) return reply(submitted, 202);
+      const updated = await users.updateOne({ _id: existing._id, registrationStatus: "pending", emailVerifiedAt: { $exists: false } }, { $set: verification });
+      if (!updated.matchedCount) return reply(submitted, 202);
+    } else {
+      await users.insertOne({
+        ...profile, _id: "ops:" + email, username: email, email,
+        password: await bcrypt.hash(data.password, 12),
+        workspaceAccount: true, role: "user", workspaceRole: "employee",
+        isActive: false, registrationStatus: "pending", createdAt: now, ...verification,
+      });
+    }
+    try {
+      await sendWorkspaceMail({ to: email, subject: "Confirm your Decors Digital work email",
+        text: "Open the link and select Confirm email. It expires in 24 hours.\n\n" +
+          workspaceOrigin() + "/admin/auth/employee-confirm/#" + token });
+    } catch {
+      return reply("The confirmation email could not be sent. Submit the form again using the same email and password.", 503);
+    }
     return reply(submitted, 202);
   } catch (error) {
     if (error.code === 11000) return reply(submitted, 202);

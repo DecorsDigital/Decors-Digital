@@ -372,8 +372,31 @@ environment before rolling out the workspace to employees.
 ### Employee self-registration
 
 Employees open **Create an employee account** on the workspace sign-in page.
-New registrations appear in **People → Pending registrations**. HR or an
-administrator independently checks the employee identity and work email
-ownership before approving. Approval enables the employee role and records
+Employees confirm their work email from a single-use link. New registrations
+appear in **People → Pending registrations**. HR or an administrator verifies
+identity before approving a registration with a confirmed email. Approval enables the employee role and records
 the reviewer. Applicants cannot choose a role. Contact information is
 visible to the employee and authorized People staff.
+
+
+### Task time, chat, attendance and payslip invoices
+
+- Project managers set project dates and update task dates, assignees, supervisors,
+  priorities and estimates. Timers record server timestamps. Stopping a timer
+  writes the entry and removes the running timer in one transaction.
+- The Time tab includes an administrator review queue. Manually logged minutes
+  contribute to task totals after approval. Set `OPS_REVIEW_EMAIL` to receive
+  an email when a manual entry is submitted.
+- Workspace chat includes General, authorized project and client channels, and
+  direct conversations. Attachment downloads apply the same access checks as
+  messages. Each message can carry a single PDF, image, TXT or CSV up to 1 MB.
+- In Settings, set scheduled workdays before using the absence colors. The
+  calendar shows completed workdays at the configured target (seven hours by
+  default), and distinguishes late arrivals, approved leave and absences.
+- Generate payslip invoice on an approved or paid record before sending it.
+  The generated, numbered PDF is stored on the employee's payroll record and
+  emailed as an attachment from the configured workspace sender.
+- Email confirmation, payroll delivery and optional time-review email use
+  `EMAIL_USER`, `EMAIL_PASS` and optionally `EMAIL_FROM`. Confirmation links
+  expire after 24 hours. Set the deployment origin using `NEXTAUTH_URL`; Vercel
+  previews use their deployment hostname.
