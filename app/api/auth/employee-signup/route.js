@@ -6,7 +6,7 @@ import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 
 const reply = (message, status) => Response.json({ message }, { status });
-const submitted = "If the address is eligible, check your inbox for a confirmation link. HR can approve your account after you confirm.";
+const submitted = "Check your inbox and Spam for a confirmation link. If you already have a workspace account, sign in with your existing credentials. If you previously registered, use the same password to request another link.";
 const limits = { name: 120, email: 160, phone: 40, designation: 120, department: 120, joined: 10 };
 
 export async function POST(request) {
@@ -60,18 +60,24 @@ export async function POST(request) {
 
     const users = db.collection("users");
     const filter = { $or: [{ email }, { username: email }] };
-    if (email === process.env.ADMIN_USERNAME?.toLowerCase() ||
-        await db.collection("admins").findOne(filter, { projection: { _id: 1 } })) return reply(submitted, 202);
+    const matching = { collation: { locale: "en", strength: 2 } };
+    if (email === process.env.ADMIN_USERNAME?.trim().toLowerCase() ||
+        await db.collection("admins").findOne(filter, { ...matching, projection: { _id: 1 } })) return reply(submitted, 202);
 
-    const existing = await users.findOne(filter);
+    const existing = await users.findOne(filter, matching);
     const token = randomBytes(32).toString("hex");
     const verification = {
       confirmationHash: createHash("sha256").update(token).digest("hex"),
       confirmationExpiresAt: new Date(+now + 86400000),
     };
     if (existing) {
-      if (!existing.workspaceAccount || existing.registrationStatus !== "pending" || existing.emailVerifiedAt ||
+      if (!existing.workspaceAccount || typeof existing.password !== "string" ||
           !await bcrypt.compare(data.password, existing.password)) return reply(submitted, 202);
+      if (existing.registrationStatus === "pending" && existing.emailVerifiedAt) {
+        return reply("Your email is already confirmed. HR still needs to approve your account.", 202);
+      }
+      if (existing.isActive === true) return reply("Your account is already active. Sign in with your existing credentials.", 202);
+      if (existing.registrationStatus !== "pending") return reply(submitted, 202);
       const updated = await users.updateOne({ _id: existing._id, registrationStatus: "pending", emailVerifiedAt: { $exists: false } }, { $set: verification });
       if (!updated.matchedCount) return reply(submitted, 202);
     } else {
@@ -83,10 +89,13 @@ export async function POST(request) {
       });
     }
     try {
-      await sendWorkspaceMail({ to: email, subject: "Confirm your Decors Digital work email",
+      const delivery = await sendWorkspaceMail({ to: email, subject: "Confirm your Decors Digital work email",
         text: "Open the link and select Confirm email. It expires in 24 hours.\n\n" +
           workspaceOrigin() + "/admin/auth/employee-confirm/#" + token });
-    } catch {
+      if (!delivery.accepted?.length) throw Object.assign(new Error("Email not accepted"), { code: "NOT_ACCEPTED" });
+      console.info("Employee confirmation accepted by mail provider");
+    } catch (error) {
+      console.warn("Employee confirmation mail failed", error.code || error.name, error.responseCode);
       return reply("The confirmation email could not be sent. Submit the form again using the same email and password.", 503);
     }
     return reply(submitted, 202);

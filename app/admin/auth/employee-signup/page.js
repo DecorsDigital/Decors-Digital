@@ -89,7 +89,7 @@ export default function EmployeeSignup() {
       if (!response.ok) throw new Error(result.message);
       moved.current = true;
       setDone(result.message);
-      setValues({ ...initial, email: values.email });
+      setValues((current) => ({ ...current, password: "", confirm: "" }));
     } catch (failure) {
       setError(failure.message || "Registration is temporarily unavailable.");
     } finally {
@@ -118,10 +118,13 @@ export default function EmployeeSignup() {
       <div className={styles.top}><span>Employee registration</span><a href="/admin/auth/signin/">Sign in</a></div>
       <div className={styles.content}>
         {done ? <div className={styles.card}>
-          <h1 ref={heading} tabIndex={-1}>Check your email</h1>
+          <h1 ref={heading} tabIndex={-1}>Registration status</h1>
           <p>{done}</p>
           <p>Address entered: <strong>{values.email}</strong></p>
-          <a className={styles.next} href="/admin/auth/signin/">Back to sign in</a>
+          <div className={styles.actions}>
+            <button type="button" onClick={() => { setDone(""); go(2); }}>Request another link</button>
+            <a className={styles.next} href="/admin/auth/signin/">Back to sign in</a>
+          </div>
         </div> : <>
           <div className={styles.progress} aria-label={"Step " + (step + 1) + " of " + steps.length}>
             {steps.map(([label], index) => <span key={label} data-current={index <= step} />)}
