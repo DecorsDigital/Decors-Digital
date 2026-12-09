@@ -5,6 +5,15 @@ import { useState } from "react";
 import { AuthFrame } from "../../workspace-ui";
 import styles from "../../workspace.module.css";
 
+const messages = {
+  WorkspaceRateLimit: "Too many attempts. Wait up to 15 minutes and try again.",
+  WorkspacePendingApproval: "Your email is confirmed. HR still needs to approve your account before you can sign in.",
+  WorkspaceConfirmEmail: "Confirm your work email using the link in your inbox, then wait for HR approval.",
+  WorkspaceInactive: "This account is inactive. Contact your workspace administrator.",
+  WorkspaceUnavailable: "The sign-in service is temporarily unavailable. Try again shortly.",
+  Configuration: "The sign-in service is temporarily unavailable. Try again shortly.",
+};
+
 export default function SignInPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,11 +29,15 @@ export default function SignInPage() {
         password: form.get("password"),
         redirect: false,
       });
-      if (!result?.ok) {
-        setError("Sign-in failed. Check your credentials and try again.");
+      if (!result?.ok || result.error) {
+        setError(messages[result?.error] || "Sign-in failed. Check your credentials and try again.");
         return;
       }
       const session = await fetch("/api/auth/session/").then((response) => response.json());
+      if (!session.user?.id) {
+        setError("Sign-in did not establish a session. Try again from this page.");
+        return;
+      }
       if (session.user?.role === "admin") await fetch("/api/auth/set-legacy-token/", { method: "POST" });
       window.location.assign("/admin/");
     } catch {

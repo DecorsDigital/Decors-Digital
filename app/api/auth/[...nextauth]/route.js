@@ -11,38 +11,47 @@ const handler = NextAuth({
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials) {
-        const { username, password } = credentials || {};
-        if (typeof username !== "string" || !username || username.length > 254 ||
+        const { username: input, password } = credentials || {};
+        const username = typeof input === "string" ? input.trim() : "";
+        if (!username || username.length > 254 ||
             typeof password !== "string" || !password || password.length > 256) return null;
 
-        const db = (await clientPromise).db("decors_digital");
-        const bucket = Math.floor(Date.now() / 900000);
-        const rate = await db.collection("ops_login_attempts").findOneAndUpdate(
-          { _id: bucket + ":" + username.toLowerCase() },
-          { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 2) * 900000) } },
-          { upsert: true, returnDocument: "after" },
-        );
-        if (rate.value.count > 15) return null;
+        try {
+          const db = (await clientPromise).db("decors_digital");
+          const bucket = Math.floor(Date.now() / 900000);
+          const rate = await db.collection("ops_login_attempts").findOneAndUpdate(
+            { _id: bucket + ":" + username.toLowerCase() },
+            { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((bucket + 2) * 900000) } },
+            { upsert: true, returnDocument: "after" },
+          );
+          if (rate.value.count > 15) throw new Error("WorkspaceRateLimit");
 
-        if (process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD &&
-            username === process.env.ADMIN_USERNAME && password === process.env.ADMIN_PASSWORD) {
-          return { id: "admin", name: "Administrator", username, role: "admin" };
+          const configuredAdmin = process.env.ADMIN_USERNAME;
+          if (configuredAdmin && process.env.ADMIN_PASSWORD &&
+              username.toLowerCase() === configuredAdmin.toLowerCase() && password === process.env.ADMIN_PASSWORD) {
+            return { id: "admin", name: "Administrator", username: configuredAdmin, role: "admin" };
+          }
+
+          const query = { $or: [{ username }, { email: username }] };
+          const options = { collation: { locale: "en", strength: 2 } };
+          const admin = await db.collection("admins").findOne({ ...query, role: "admin" }, options);
+          if (admin && typeof admin.password === "string" && await bcrypt.compare(password, admin.password)) {
+            if (admin.isActive === false) throw new Error("WorkspaceInactive");
+            return { id: admin._id.toString(), username: admin.username, name: admin.name || admin.username, email: admin.email, role: "admin" };
+          }
+
+          const user = await db.collection("users").findOne({ ...query, workspaceAccount: true }, options);
+          if (!user || typeof user.password !== "string" || !(await bcrypt.compare(password, user.password))) return null;
+          if (user.registrationStatus === "pending") {
+            throw new Error(user.emailVerifiedAt ? "WorkspacePendingApproval" : "WorkspaceConfirmEmail");
+          }
+          if (user.isActive !== true) throw new Error("WorkspaceInactive");
+          return { id: user._id.toString(), username: user.username, name: user.name || user.username, email: user.email, role: "user" };
+        } catch (error) {
+          if (["WorkspaceRateLimit", "WorkspacePendingApproval", "WorkspaceConfirmEmail", "WorkspaceInactive"].includes(error.message)) throw error;
+          console.error("Workspace sign-in service failed", error.name, error.code);
+          throw new Error("WorkspaceUnavailable");
         }
-
-        const query = { $or: [{ username }, { email: username }] };
-        let user = await db.collection("users").findOne(query);
-        const isAdminAccount = !user;
-        if (!user) user = await db.collection("admins").findOne(query);
-        if (!user || user.isActive === false || typeof user.password !== "string" ||
-            !(await bcrypt.compare(password, user.password))) return null;
-
-        return {
-          id: user._id.toString(),
-          username: user.username,
-          name: user.name || user.username,
-          email: user.email,
-          role: isAdminAccount && user.role === "admin" ? "admin" : "user",
-        };
       },
     }),
   ],
