@@ -6,7 +6,7 @@ import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 
 const reply = (message, status) => Response.json({ message }, { status });
-const submitted = "Check your inbox and Spam for a confirmation link. If you already have a workspace account, sign in with your existing credentials. If you previously registered, use the same password to request another link.";
+const submitted = "Check your inbox and Spam for a confirmation link. If you already have a workspace account, sign in with your existing credentials. If you previously registered, you can request another link to recover your pending signup.";
 const limits = { name: 120, email: 160, phone: 40, designation: 120, department: 120, joined: 10 };
 
 export async function POST(request) {
@@ -70,28 +70,34 @@ export async function POST(request) {
       confirmationHash: createHash("sha256").update(token).digest("hex"),
       confirmationExpiresAt: new Date(+now + 86400000),
     };
+    let recovery = false;
     if (existing) {
-      if (!existing.workspaceAccount || typeof existing.password !== "string" ||
-          !await bcrypt.compare(data.password, existing.password)) return reply(submitted, 202);
-      if (existing.registrationStatus === "pending" && existing.emailVerifiedAt) {
+      if (!existing.workspaceAccount || typeof existing.password !== "string") return reply(submitted, 202);
+      const matches = await bcrypt.compare(data.password, existing.password);
+      if (existing.registrationStatus === "pending" && existing.emailVerifiedAt && matches) {
         return reply("Your email is already confirmed. HR still needs to approve your account.", 202);
       }
-      if (existing.isActive === true) return reply("Your account is already active. Sign in with your existing credentials.", 202);
-      if (existing.registrationStatus !== "pending") return reply(submitted, 202);
-      const updated = await users.updateOne({ _id: existing._id, registrationStatus: "pending", emailVerifiedAt: { $exists: false } }, { $set: verification });
+      if (existing.isActive === true && matches) return reply("Your account is already active. Sign in with your existing credentials.", 202);
+      if (existing.registrationStatus !== "pending" || existing.emailVerifiedAt || existing.isActive !== false) return reply(submitted, 202);
+      recovery = !matches || existing.confirmationRequiresPassword === true;
+      const updated = await users.updateOne({
+        _id: existing._id, registrationStatus: "pending", isActive: false, emailVerifiedAt: { $exists: false },
+        $or: [{ confirmationRequestedAt: { $exists: false } }, { confirmationRequestedAt: { $lt: new Date(+now - 60000) } }],
+      }, { $set: { ...verification, confirmationRequiresPassword: recovery, confirmationRequestedAt: now } });
       if (!updated.matchedCount) return reply(submitted, 202);
     } else {
       await users.insertOne({
         ...profile, _id: "ops:" + email, username: email, email,
         password: await bcrypt.hash(data.password, 12),
         workspaceAccount: true, role: "user", workspaceRole: "employee",
-        isActive: false, registrationStatus: "pending", createdAt: now, ...verification,
+        isActive: false, registrationStatus: "pending", createdAt: now, confirmationRequestedAt: now, ...verification,
       });
     }
     try {
       const delivery = await sendWorkspaceMail({ to: email, subject: "Confirm your Decors Digital work email",
-        text: "Open the link and select Confirm email. It expires in 24 hours.\n\n" +
-          workspaceOrigin() + "/admin/auth/employee-confirm/#" + token });
+        text: (recovery ? "Open the link and set a new password to confirm your email." : "Open the link and select Confirm email.") +
+          " It expires in 24 hours. If you did not request this email, you can ignore it.\n\n" +
+          workspaceOrigin() + "/admin/auth/employee-confirm/#" + (recovery ? "recover/" : "") + token });
       if (!delivery.accepted?.length) throw Object.assign(new Error("Email not accepted"), { code: "NOT_ACCEPTED" });
       console.info("Employee confirmation accepted by mail provider");
     } catch (error) {
