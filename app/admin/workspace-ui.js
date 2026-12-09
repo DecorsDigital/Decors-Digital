@@ -1,6 +1,9 @@
 import styles from "./workspace.module.css";
 
 const icons = {
+  Notifications: "M18 8a6 6 0 0 0-12 0v5l-2 3h16l-2-3z M10 20h4",
+  Attachment: "M8 13l6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l8-8",
+  Theme: "M20 15a8 8 0 0 1-11-11 8 8 0 1 0 11 11",
   Overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   Attendance: "M12 7v5l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
   Requests: "M8 4h8 M8 3h8v4H8z M16 5h3v16H5V5h3 M8 12h8 M8 16h6",

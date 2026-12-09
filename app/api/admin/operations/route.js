@@ -1,3 +1,4 @@
+import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip } from "../../../operations/payslip";
@@ -66,12 +67,38 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
 function projectScope(actor) {
   return actor.access.accounts ? {} : { $or: [{ manager: actor.id }, { members: actor.id }] };
+}
+
+async function conversationFilter(actor, ops, channel, room) {
+  if (channel === "team") return { channel: "team" };
+  const roomId = field(room);
+  if (channel === "direct") {
+    check(roomId !== actor.id);
+    return { participants: { $all: [actor.id, roomId] } };
+  }
+  if (channel === "task") {
+    const task = await ops.tasks.findOne({ _id: roomId }, { projection: { project: 1 } });
+    check(task && await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }));
+  } else if (channel === "project") {
+    check(await ops.projects.findOne({ _id: roomId, ...projectScope(actor) }));
+  } else if (channel === "client") {
+    check(await ops.projects.findOne({ client: roomId, ...projectScope(actor) }));
+  } else {
+    throw new RequestError("Choose a valid chat channel.");
+  }
+  return { channel, room: roomId };
+}
+
+async function conversationHistory(actor, ops, query) {
+  const filter = await conversationFilter(actor, ops, query.get("channel"), query.get("room"));
+  return ops.messages.find(filter, { projection: { "attachment.data": 0 } })
+    .sort({ createdAt: -1, _id: -1 }).limit(150).toArray();
 }
 
 async function attendanceHistory(actor, employee) {
@@ -93,10 +120,6 @@ async function snapshot(actor) {
   const projects = await ops.projects.find(projectScope(actor)).sort({ createdAt: -1 }).limit(100).toArray();
   const recent = (collection, query, limit = 100, options) => collection.find(query, options).sort({ createdAt: -1, _id: -1 }).limit(limit).toArray();
   const projectIds = projects.map((project) => project._id);
-  const clientIds = projects.map((project) => project.client);
-  const roomScope = { $or: [{ participants: id }, { channel: "team" },
-    { channel: "project", room: { $in: projectIds } },
-    { channel: "client", room: { $in: clientIds } }] };
   const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals] = await Promise.all([
     recent(ops.attendance, { user: id }, 200),
     recent(ops.requests, access.people ? {} : { user: id }),
@@ -106,7 +129,7 @@ async function snapshot(actor) {
       { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
     recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0 } }),
-    recent(ops.messages, roomScope, 250, { projection: { "attachment.data": 0 } }),
+    recent(ops.messages, { participants: id }, 150, { projection: { sender: 1, senderName: 1, participants: 1 } }),
     ops.settings.findOne({ _id: "attendance" }),
     recent(ops.time_entries, access.accounts ? {} : { user: id }, 500),
     ops.timers.findOne({ _id: id }),
@@ -160,23 +183,11 @@ async function mutate(request, actor) {
     check(task && await findProject(task.project));
     return task;
   };
-  const messageRoom = async () => {
-    if (input.channel === "team") return { channel: "team" };
-    if (input.channel === "project") {
-      const project = await findProject(input.room);
-      check(project);
-      return { channel: "project", room: project._id };
-    }
-    if (input.channel === "client") {
-      const room = field(input.room);
-      check(await ops.projects.findOne({ client: room, ...projectScope(actor) }));
-      return { channel: "client", room };
-    }
-    check(!input.channel, "Choose a valid chat channel.", 400);
-    return null;
-  };
 
   switch (input.action) {
+    case "markInboxRead":
+      await markInboxRead(actor, ops, field(input.target, 400));
+      break;
     case "createAccount": {
       check(access.accounts);
       const email = field(input.email, 254).toLowerCase();
@@ -477,9 +488,8 @@ async function mutate(request, actor) {
     case "downloadAttachment": {
       const message = await ops.messages.findOne({ _id: key() });
       check(message?.attachment, "Attachment unavailable.", 404);
-      if (message.channel === "project") check(await findProject(message.room));
-      else if (message.channel === "client") check(await ops.projects.findOne({ client: message.room, ...projectScope(actor) }));
-      else check(message.channel === "team" || message.participants?.includes(id));
+      if (message.channel) await conversationFilter(actor, ops, message.channel, message.room);
+      else check(message.participants?.includes(id));
       return new Response(Buffer.from(message.attachment.data, "base64"), { headers: {
         "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "attachment; filename=" + encodeURIComponent(message.attachment.name),
@@ -488,7 +498,8 @@ async function mutate(request, actor) {
       } });
     }
     case "message": {
-      const room = await messageRoom();
+      check(input.channel !== "direct", "Choose a direct-message recipient.", 400);
+      const room = input.channel ? await conversationFilter(actor, ops, input.channel, input.room) : null;
       let attachment;
       if (input.attachment) {
         const name = field(input.attachment.name, 120);
@@ -527,9 +538,12 @@ async function handle(request, write) {
       return Response.json({ ok: true });
     }
     const query = new URL(request.url).searchParams;
-    const result = query.has("attendanceUser")
-      ? await attendanceHistory(actor, query.get("attendanceUser"))
-      : await snapshot(actor);
+    const ops = collections(actor.db);
+    let result;
+    if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
+    else if (query.has("inbox")) result = await workspaceInbox(actor, ops);
+    else if (query.has("channel")) result = await conversationHistory(actor, ops, query);
+    else result = await snapshot(actor);
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, Icon } from "./workspace-ui";
+import { WorkspaceInbox, Conversation, TaskWindow } from "./workspace-panels";
 import AttendanceMap from "./attendance-map";
 import styles from "./workspace.module.css";
 
@@ -50,20 +51,6 @@ function Form({ action, submit, children, label, keepValues = false }) {
     const values = Object.fromEntries(data);
     if (data.has("members")) values.members = data.getAll("members");
     if (data.has("workingDays")) values.workingDays = data.getAll("workingDays");
-    const file = data.get("attachment");
-    delete values.attachment;
-    if (file?.size > 1048576) {
-      await submit({ action, fileError: true });
-      return;
-    }
-    if (file?.size) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let binary = "";
-      for (let index = 0; index < bytes.length; index += 8192) {
-        binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
-      }
-      values.attachment = { name: file.name.replace(/[^a-zA-Z0-9 ._()-]/g, "_"), data: btoa(binary) };
-    }
     if (await submit({ ...values, action }) && !keepValues) form.reset();
   }}>{children}<button className={styles.primary}>{label}</button></form>;
 }
@@ -81,7 +68,13 @@ export default function Workspace() {
   const [taskSearch, setTaskSearch] = useState("");
   const [navOpen, setNavOpen] = useState(false);
   const [thread, setThread] = useState("team");
-  const [editingTask, setEditingTask] = useState("");
+  const [openedTask, setOpenedTask] = useState("");
+  const [editTask, setEditTask] = useState(false);
+  const [projectView, setProjectView] = useState("board");
+  const [assigneeFilter, setAssigneeFilter] = useState("");
+  const [channelSearch, setChannelSearch] = useState("");
+  const [showChannels, setShowChannels] = useState(false);
+  const [theme, setTheme] = useState("system");
   const [attendancePerson, setAttendancePerson] = useState("");
   const [attendanceHistory, setAttendanceHistory] = useState(null);
   const [notice, setNotice] = useState("");
@@ -108,12 +101,21 @@ export default function Workspace() {
     return () => controller.abort();
   }, [tab, attendancePerson, data]);
   useEffect(() => {
-    if (tab !== "Messages") return;
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") load().catch((failure) => setError(failure.message));
-    }, 12000);
-    return () => clearInterval(timer);
-  }, [tab, load]);
+    const saved = localStorage.getItem("decors-workspace-theme");
+    if (["system", "light", "dark"].includes(saved)) setTheme(saved);
+  }, []);
+
+  function changeTheme(value) {
+    setTheme(value);
+    localStorage.setItem("decors-workspace-theme", value);
+  }
+
+  function openNotification(item) {
+    setTab(item.tab);
+    setNavOpen(false);
+    if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
+    if (item.tab === "Messages") setThread(item.subject || "team");
+  }
 
   async function submit(input) {
     if (busy) return false;
@@ -136,7 +138,7 @@ export default function Workspace() {
         link.download = input.action === "payslip" ? "payslip-" + input.id.slice(0, 7) + ".pdf" : input.filename;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } else {
+      } else if (input.action !== "message") {
         await load();
         setNotice("Saved.");
       }
@@ -170,24 +172,28 @@ export default function Workspace() {
   const manages = project && (access.accounts || me.id === project.manager);
   const priorContacts = [...new Map(messages.filter((item) => item.participants && item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
     .map((item) => [item.sender, item.senderName])).entries()];
-  const board = tasks.filter((task) => task.project === project?._id && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
+  const board = tasks.filter((task) => task.project === project?._id && (!assigneeFilter || task.assignee === assigneeFilter) && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
   const visibleAttendancePerson = (access.people && people.find((person) => person._id === attendancePerson)) || me;
   const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
   const attendanceReady = attendanceHistory?.person === attendancePerson ? attendanceHistory : null;
   const loggedMinutes = new Map(taskTotals.map((item) => [item._id, item.minutes]));
   const projectMembers = employeeOptions.filter(([id]) => project?.members.includes(id));
   const canReviewTask = (task) => manages || (task.supervisor === me.id && task.assignee !== me.id);
-  const taskDraft = board.find((task) => task._id === editingTask);
+  const taskDraft = tasks.find((task) => task._id === openedTask && task.project === project?._id);
   const chatProjects = projects.map((item) => ["project:" + item._id, item.name]);
   const chatClients = clients.filter((item) => projects.some((project) => project.client === item._id)).map((item) => ["client:" + item._id, item.name]);
   const channel = thread === "team" ? "team" : thread.split(":")[0];
   const room = thread.slice(channel.length + 1);
-  const chatMessages = messages.filter((item) => item.channel
-    ? item.channel === channel && (channel === "team" || item.room === room)
-    : channel === "direct" && item.participants.includes(room)).reverse();
+  const chatGroups = [
+    ["Workspace", [["team", "General"]]],
+    ["Projects", chatProjects],
+    ["Clients", chatClients],
+    ["Direct messages", [...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => ["direct:" + id, name])],
+  ];
+  const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
   const tabs = ["Overview", "Attendance", "Requests", "Projects", "Time", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
-  return <div className={styles.shell}>
+  return <div className={styles.shell} data-theme={theme}>
     <aside className={styles.sidebar}>
       <div className={styles.sideHeader}><Brand /><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
       <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} />{name}{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
@@ -196,7 +202,15 @@ export default function Workspace() {
       <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
-      <header className={styles.header}><div><h1>{tab}</h1><p>{descriptions[tab]}</p></div><time dateTime={today}><Icon name="Attendance" />{new Intl.DateTimeFormat("en-BD", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(today))}</time></header>
+      <header className={styles.header}>
+        <div><h1>{tab}</h1><p>{descriptions[tab]}</p></div>
+        <div className={styles.toolbar}>
+          <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
+            <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
+          </select></label>
+          <WorkspaceInbox onNavigate={openNotification} />
+        </div>
+      </header>
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {notice && <p className={styles.notice} role="status">{notice}</p>}
       <fieldset disabled={busy} className={styles.body}>
@@ -256,8 +270,15 @@ export default function Workspace() {
           <Panel title="Project board">
             {project ? <>
               <div className={styles.form}>
-                <label>Project<select value={project._id} onChange={(event) => setProjectId(event.target.value)}>{projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name} / {item.name}</option>)}</select></label>
+                <label>Project<select value={project._id} onChange={(event) => { setProjectId(event.target.value); setAssigneeFilter(""); setOpenedTask(""); }}>{projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name} / {item.name}</option>)}</select></label>
                 <label>Search tasks<input type="search" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} /></label>
+                <label>Assignee<select value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)}>
+                  <option value="">All assignees</option>{projectMembers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                </select></label>
+                <div className={styles.segment} aria-label="Project view">
+                  <button aria-pressed={projectView === "board"} onClick={() => setProjectView("board")}>Board</button>
+                  <button aria-pressed={projectView === "list"} onClick={() => setProjectView("list")}>List</button>
+                </div>
               </div>
               <div className={styles.row}><div><strong>{project.state || "Active"}</strong><p>{project.start || "Start date not set"} · Due {project.deadline}</p></div><button onClick={() => { setThread("project:" + project._id); setTab("Messages"); }}>Project chat</button></div>
               {project.description && <p>{project.description}</p>}
@@ -271,12 +292,47 @@ export default function Workspace() {
                 </Form>
               </details>}
               {manages && <details><summary>Assign a task</summary><TaskForm project={project} projectMembers={projectMembers} submit={submit} /></details>}
-              {manages && taskDraft && <Panel title="Edit task"><TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
-                const saved = await submit(values);
-                if (saved) setEditingTask("");
-                return saved;
-              }} /><button onClick={() => setEditingTask("")}>Cancel</button></Panel>}
-              <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
+              {projectView === "list" && <div className={styles.taskList} aria-label="Tasks">
+                {board.length ? board.map((task) => <button key={task._id} onClick={() => { setOpenedTask(task._id); setEditTask(false); }}>
+                  <strong>{task.name}</strong><span>{personName(task.assignee)}</span><time>{task.deadline}</time>
+                  <span className={styles.status} data-status={task.status}>{task.status}</span>
+                </button>) : <p>No tasks match these filters.</p>}
+              </div>}
+              {taskDraft && <TaskWindow title={taskDraft.name} close={() => { setOpenedTask(""); setEditTask(false); }}>
+                <div className={styles.taskWindowBody}>
+                  <section className={styles.taskDetails} aria-label="Task details">
+                    {error && <p className={styles.alert} role="alert">{error}</p>}
+                    <div className={styles.row}><span>{project.name}</span>{manages && <button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button>}</div>
+                    {editTask ? <TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
+                      const saved = await submit(values);
+                      if (saved) setEditTask(false);
+                      return saved;
+                    }} /> : <>
+                      <dl className={styles.taskMeta}>
+                        <div><dt>Status</dt><dd><span className={styles.status} data-status={taskDraft.status}>{taskDraft.status}</span></dd></div>
+                        <div><dt>Assignee</dt><dd>{personName(taskDraft.assignee)}</dd></div>
+                        <div><dt>Start date</dt><dd>{taskDraft.start || "Unscheduled"}</dd></div>
+                        <div><dt>Due date</dt><dd>{taskDraft.deadline}</dd></div>
+                        <div><dt>Supervisor</dt><dd>{personName(taskDraft.supervisor || project.manager)}</dd></div>
+                        <div><dt>Priority</dt><dd>{taskDraft.priority}</dd></div>
+                        <div><dt>Logged</dt><dd>{formatDuration(loggedMinutes.get(taskDraft._id) || 0)}</dd></div>
+                        <div><dt>Estimate</dt><dd>{taskDraft.estimate ? formatDuration(taskDraft.estimate) : "No estimate"}</dd></div>
+                      </dl>
+                      <h3>Description</h3><p className={styles.message}>{taskDraft.detail}</p>
+                      <div className={styles.actions}>
+                        {taskDraft.assignee === me.id && !timer && taskDraft.status !== "Completed" && <button onClick={() => submit({ action: "startTimer", task: taskDraft._id })}>Start timer</button>}
+                        {statuses.some((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), taskDraft.assignee === me.id)) &&
+                          <label>Move task<select value="" onChange={(event) => submit({ action: "moveTask", id: taskDraft._id, status: event.target.value })}>
+                            <option disabled value="">Select status</option>
+                            {statuses.filter((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), taskDraft.assignee === me.id)).map((to) => <option key={to}>{to}</option>)}
+                          </select></label>}
+                      </div>
+                    </>}
+                  </section>
+                  <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} compact />
+                </div>
+              </TaskWindow>}
+              {projectView === "board" && <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
                 const column = board.filter((task) => task.status === status);
                 return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
                   if (event.dataTransfer.types.includes("application/x-decors-task")) event.preventDefault();
@@ -287,13 +343,13 @@ export default function Workspace() {
                 }}><h3>{status} <span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
                   const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), task.assignee === me.id));
                   return <article draggable={moves.length > 0} onDragStart={(event) => event.dataTransfer.setData("application/x-decors-task", task._id)}>
-                    <strong>{task.name}</strong><p>{task.detail}</p><p className={styles.muted}>{personName(task.assignee)} · {task.priority}</p>
+                    <button className={styles.taskTitle} onClick={() => { setOpenedTask(task._id); setEditTask(false); }}>{task.name}</button><p className={styles.muted}>{personName(task.assignee)} · {task.priority}</p>
                     <p className={styles.muted}>{task.start ? "Starts " + task.start + " · " : ""}Due {task.deadline}</p>
                     <p className={styles.muted}>Supervisor: {personName(task.supervisor || project.manager)}</p>
                     <p className={styles.muted}>Logged {formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) + " estimated" : ""}</p>
                     {task.deadline < today && task.status !== "Completed" && <span className={styles.status} data-status="Rejected">Overdue</span>}
                     <div className={styles.actions}>
-                      {manages && <button onClick={() => setEditingTask(task._id)}>Edit</button>}
+                      
                       {task.assignee === me.id && task.status !== "Completed" && !timer && <button onClick={() => submit({ action: "startTimer", task: task._id })}>Start timer</button>}
                     </div>
                     {moves.length > 0 && <label>Move task<select value="" onChange={(event) => submit({ action: "moveTask", id: task._id, status: event.target.value })}>
@@ -301,7 +357,7 @@ export default function Workspace() {
                     </select></label>}
                   </article>;
                 }} /></section>;
-              })}</div>
+              })}</div>}
             </> : <p className={styles.muted}>No projects available.</p>}
           </Panel>
         </>}
@@ -348,24 +404,23 @@ export default function Workspace() {
             </>;
           }} /></Panel>
         </>}
-        {tab === "Messages" && <Panel title="Workspace chat">
-          <label>Channel<select value={thread} onChange={(event) => setThread(event.target.value)}>
-            <option value="team">General · All employees</option>
-            <optgroup label="Projects">{chatProjects.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
-            <optgroup label="Clients">{chatClients.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</optgroup>
-            <optgroup label="Direct messages">{[...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => <option key={id} value={"direct:" + id}>{name}</option>)}</optgroup>
-          </select></label>
-          <div className={styles.chatHistory} aria-label="Messages"><Rows items={chatMessages} empty="No messages in this channel yet." render={(item) => <>
-            <strong>{item.senderName}</strong><p className={styles.message}>{item.body}</p>
-            {item.attachment && <button onClick={() => submit({ action: "downloadAttachment", id: item._id, filename: item.attachment.name })}>Download {item.attachment.name}</button>}
-            <small>{dhakaDateLabel(item.createdAt)} · {clock.format(new Date(item.createdAt))}</small>
-          </>} /></div>
-          <Form key={thread} action="message" label="Send" submit={(values) => submit(channel === "direct"
-            ? { ...values, recipient: room } : { ...values, channel, room })}>
-            <Field name="body" label="Message" maxLength={4000} required={false} />
-            <label>Attachment (up to 1 MB)<input type="file" name="attachment" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" /></label>
-          </Form>
-        </Panel>}
+        {tab === "Messages" && <section className={styles.messaging} aria-label="Workspace chat">
+          <button className={styles.channelToggle} onClick={() => setShowChannels(!showChannels)} aria-expanded={showChannels}>Channels · {chatTitle}</button>
+          <nav className={styles.channelRail} data-open={showChannels} aria-label="Chat channels">
+            <label>Find a channel or teammate<input type="search" value={channelSearch} onChange={(event) => setChannelSearch(event.target.value)} placeholder="Search conversations" /></label>
+            {chatGroups.map(([group, items]) => {
+              const matches = items.filter(([, title]) => title.toLowerCase().includes(channelSearch.trim().toLowerCase()));
+              return matches.length > 0 && <div key={group} className={styles.channelGroup}>
+                <h2>{group}</h2>
+                {matches.map(([id, title]) => <button key={id} onClick={() => { setThread(id); setShowChannels(false); }} aria-current={id === thread ? "true" : undefined}>
+                  <span aria-hidden="true">{id.startsWith("direct:") ? title.slice(0, 1).toUpperCase() : "#"}</span>{title}
+                </button>)}
+              </div>;
+            })}
+            {!chatGroups.some(([, items]) => items.some(([, title]) => title.toLowerCase().includes(channelSearch.trim().toLowerCase()))) && <p>No matching conversations.</p>}
+          </nav>
+          <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} />
+        </section>}
         {tab === "People" && <>
           {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
             <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
