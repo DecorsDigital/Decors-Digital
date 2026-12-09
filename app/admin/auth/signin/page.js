@@ -52,6 +52,7 @@ export default function SignInPage() {
       <label>Username or work email<input name="username" autoComplete="username" required /></label>
       <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
       <a href="/admin/auth/forgot-password/">Forgot password?</a>
+      <a href="/admin/auth/employee-resend/">Resend employee confirmation</a>
       {error && <p className={styles.alert} role="alert">{error}</p>}
       <button className={styles.primary} disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
       <p>New employee? <a href="/admin/auth/employee-signup/">Create an employee account</a></p>

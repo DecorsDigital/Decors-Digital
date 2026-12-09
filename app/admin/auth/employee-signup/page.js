@@ -122,7 +122,7 @@ export default function EmployeeSignup() {
           <p>{done}</p>
           <p>Address entered: <strong>{values.email}</strong></p>
           <div className={styles.actions}>
-            <button type="button" onClick={() => { setDone(""); go(2); }}>Request another link</button>
+            <a href="/admin/auth/employee-resend/">Request another link</a>
             <a className={styles.next} href="/admin/auth/signin/">Back to sign in</a>
           </div>
         </div> : <>
