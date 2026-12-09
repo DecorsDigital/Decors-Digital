@@ -1,0 +1,33 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { dhakaDate, payrollTransition, permissions, taskTransition } from "../app/operations/rules.mjs";
+
+test("attendance day rolls over at Dhaka midnight", () => {
+  assert.equal(dhakaDate(new Date("2026-12-09T17:59:59Z")), "2026-12-09");
+  assert.equal(dhakaDate(new Date("2026-12-09T18:00:00Z")), "2026-12-10");
+});
+
+test("employees may submit their own task but may not verify it", () => {
+  assert.equal(taskTransition("To Do", "In Progress", false, true), true);
+  assert.equal(taskTransition("In Progress", "In Review", false, true), true);
+  assert.equal(taskTransition("In Progress", "In Review", false, false), false);
+  assert.equal(taskTransition("In Review", "Completed", false, true), false);
+  assert.equal(taskTransition("In Review", "Completed", true, false), true);
+  assert.equal(taskTransition("To Do", "Completed", true, false), false);
+});
+
+test("payroll transitions require the applicable role and preserve ordering", () => {
+  assert.equal(payrollTransition("Draft", "Review", permissions("finance")), true);
+  assert.equal(payrollTransition("Review", "Approved", permissions("finance")), false);
+  assert.equal(payrollTransition("Review", "Approved", permissions("hr")), true);
+  assert.equal(payrollTransition("Approved", "Paid", permissions("hr")), false);
+  assert.equal(payrollTransition("Approved", "Paid", permissions("finance")), true);
+  assert.equal(payrollTransition("Paid", "Draft", permissions("admin")), false);
+});
+
+test("project managers and employees have no payroll administration", () => {
+  for (const role of ["project-manager", "employee"]) {
+    assert.equal(permissions(role).payroll, false);
+    assert.equal(permissions(role).people, false);
+  }
+});
