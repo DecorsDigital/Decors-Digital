@@ -1,0 +1,41 @@
+import styles from "./workspace.module.css";
+
+const icons = {
+  Overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  Attendance: "M12 7v5l3 2 M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0",
+  Requests: "M8 4h8 M8 3h8v4H8z M16 5h3v16H5V5h3 M8 12h8 M8 16h6",
+  Projects: "M3 7V5h6l2 2h10v13H3z M3 11h18",
+  Payroll: "M4 6h16v12H4z M4 10h16 M8 15h3",
+  Messages: "M21 4H3v13h4v4l5-4h9z M7 9h10 M7 13h7",
+  People: "M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M17 4a3 3 0 0 1 0 6 M21 21v-2a4 4 0 0 0-3-4",
+  Settings: "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M15 10v4 M10 16v4",
+  Profile: "M20 21v-2a5 5 0 0 0-5-5H9a5 5 0 0 0-5 5v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  Finance: "M4 20V4 M4 20h16 M8 15l4-5 3 2 5-6",
+  Arrow: "M4 12h15 M14 7l5 5-5 5",
+  Logout: "M10 4H4v16h6 M8 12h13 M17 8l4 4-4 4",
+};
+
+export function Icon({ name }) {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none"
+    stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+    <path d={icons[name] || icons.Overview} />
+  </svg>;
+}
+
+export function Brand() {
+  return <div className={styles.brand}><span>DD</span><div><strong>Decors Digital</strong><small>Operations workspace</small></div></div>;
+}
+
+export function AuthFrame({ title, description, children }) {
+  return <main className={styles.signin}>
+    <aside className={styles.authBrand}>
+      <Brand />
+      <div><h2>Your team.<br />One workspace.</h2><p>Manage client work, track attendance, and find your HR tools in one place.</p></div>
+    </aside>
+    <section className={styles.authContent}>
+      <h1>{title}</h1>
+      <p>{description}</p>
+      {children}
+    </section>
+  </main>;
+}

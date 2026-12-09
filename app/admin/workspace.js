@@ -3,11 +3,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
+import { Brand, Icon } from "./workspace-ui";
 import styles from "./workspace.module.css";
 
 const endpoint = "/api/admin/operations/";
 const bdt = new Intl.NumberFormat("en-BD", { style: "currency", currency: "BDT" });
 const clock = new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit" });
+const descriptions = {
+  Overview: "Track your work and see what needs your attention.",
+  Attendance: "Check in, check out, and review recorded working hours.",
+  Requests: "Submit leave, WFH, or overtime and track decisions.",
+  Projects: "Organize client work and move tasks through review.",
+  Payroll: "Access payslips and track payroll periods.",
+  Messages: "Catch up with your team in private conversations.",
+  People: "Review employee registrations and manage your directory.",
+  Settings: "Set workplace rules for attendance.",
+  Profile: "Review your employment details and update your contact information.",
+};
 const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", employee: "Employee" };
 
 function Field({ name, label, options, multiple, type = "text", required = true, ...props }) {
@@ -21,7 +33,11 @@ function Field({ name, label, options, multiple, type = "text", required = true,
 }
 
 function Panel({ title, children }) {
-  return <section className={styles.panel}><h2>{title}</h2>{children}</section>;
+  return <section className={styles.panel}><header className={styles.panelHeading}><h2>{title}</h2></header><div className={styles.panelBody}>{children}</div></section>;
+}
+
+function Expandable({ title, children }) {
+  return <details className={styles.expandable}><summary>{title}</summary><div>{children}</div></details>;
 }
 
 function Form({ action, submit, children, label }) {
@@ -46,6 +62,7 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [projectId, setProjectId] = useState("");
   const [taskSearch, setTaskSearch] = useState("");
+  const [navOpen, setNavOpen] = useState(false);
   const [thread, setThread] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -100,7 +117,7 @@ export default function Workspace() {
     await signOut({ callbackUrl: "/admin/auth/signin/" });
   }
 
-  if (!data) return <main className={styles.signin}><Panel title="Decors Digital">
+  if (!data) return <main className={styles.loading}><Panel title="Decors Digital">
     <p role={error ? "alert" : "status"}>{error || "Loading your workspace…"}</p>
     {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
   </Panel></main>;
@@ -117,31 +134,36 @@ export default function Workspace() {
   const priorContacts = [...new Map(messages.filter((item) => item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
     .map((item) => [item.sender, item.senderName])).entries()];
   const board = tasks.filter((task) => task.project === project?._id && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
-  const tabs = ["Overview", "Attendance", "Requests", "Projects", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : [])];
+  const tabs = ["Overview", "Attendance", "Requests", "Projects", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
   return <div className={styles.shell}>
     <aside className={styles.sidebar}>
-      <div className={styles.brand}><span>DD</span> Decors Digital</div>
-      <nav aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => setTab(name)} aria-current={name === tab ? "page" : undefined}>{name}</button>)}
-        {access.finance && <a href="/admin/expenses/">Finance tracker ↗</a>}
+      <div className={styles.sideHeader}><Brand /><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
+      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name} />{name}</button>)}
+        {access.finance && <a href="https://decorsdigital.com/admin/expenses/"><Icon name="Finance" />Finance tracker<Icon name="Arrow" /></a>}
       </nav>
-      <div className={styles.account}><strong>{me.name}</strong><small>{roleNames[me.role]}</small><button onClick={logout}>Sign out</button></div>
+      <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
-      <header className={styles.header}><div><p>Workspace / {tab}</p><h1>{tab}</h1></div><time dateTime={today}>{today}</time></header>
+      <header className={styles.header}><div><h1>{tab}</h1><p>{descriptions[tab]}</p></div><time dateTime={today}><Icon name="Attendance" />{new Intl.DateTimeFormat("en-BD", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(today))}</time></header>
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {notice && <p className={styles.notice} role="status">{notice}</p>}
       <fieldset disabled={busy} className={styles.body}>
-        {["Overview", "Attendance"].includes(tab) && <Panel title="Today’s attendance">
-          <div className={styles.row}><div><strong>{todayEntry?.status || "Ready to check in"}</strong>
-            {todayEntry && <p className={styles.muted}>{clock.format(new Date(todayEntry.checkIn))}{todayEntry.checkOut && " – " + clock.format(new Date(todayEntry.checkOut))}</p>}</div>
-            {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}</button>}</div>
-        </Panel>}
-        {tab === "Overview" && <div className={styles.grid}>
-          <Panel title="My open tasks"><strong className={styles.metric}>{myTasks.length}</strong><button onClick={() => setTab("Projects")}>Open projects</button></Panel>
-          <Panel title="Pending requests"><strong className={styles.metric}>{pending.length}</strong><button onClick={() => setTab("Requests")}>Open requests</button></Panel>
-          <Panel title="Active projects"><strong className={styles.metric}>{projects.length}</strong><button onClick={() => setTab("Projects")}>View projects</button></Panel>
-        </div>}
+        {["Overview", "Attendance"].includes(tab) && <section className={styles.workday}>
+          <div><div className={styles.metricIcon} data-tone="teal"><Icon name="Attendance" /></div><div><h2>Today’s attendance</h2><p>{todayEntry?.status || "You haven’t checked in yet."}
+            {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p></div></div>
+          {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}<Icon name="Arrow" /></button>}
+        </section>}
+        {tab === "Overview" && <>
+          <div className={styles.metrics}>{[
+            ["My open tasks", myTasks.length, "Projects", "blue"],
+            ["Pending requests", pending.length, "Requests", "amber"],
+            ["Active projects", projects.length, "Projects", "violet"],
+          ].map(([label, count, destination, tone]) => <button key={label} className={styles.metricCard} data-tone={tone} onClick={() => setTab(destination)}>
+            <span><span className={styles.metricIcon} data-tone={tone}><Icon name={destination} /></span><Icon name="Arrow" /></span><strong>{count}</strong><span>{label}</span>
+          </button>)}</div>
+          <Panel title="My upcoming work"><Rows items={[...myTasks].sort((a, b) => a.deadline.localeCompare(b.deadline)).slice(0, 5)} empty="No open tasks assigned to you." render={(task) => <div className={styles.row}><div><strong>{task.name}</strong><p>Due {task.deadline}</p></div><span className={styles.status} data-status={task.status}>{task.status}</span></div>} /></Panel>
+        </>}
         {tab === "Attendance" && <Panel title="Attendance history"><Rows items={attendance} empty="No attendance recorded." render={(entry) => <div className={styles.row}>
           <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
           <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
@@ -157,7 +179,7 @@ export default function Workspace() {
             <Field name="end" label="End date" type="date" defaultValue={today} /><Field name="detail" label="Reason or details" maxLength={2000} />
           </Form></Panel>
           <Panel title={access.people ? "Team requests" : "My requests"}><Rows items={requests} empty="No requests submitted." render={(item) => <>
-            <div className={styles.row}><strong>{item.type} · {personName(item.user)}</strong><span className={styles.status}>{item.status}</span></div>
+            <div className={styles.row}><strong>{item.type} · {personName(item.user)}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
             <p>{item.start} to {item.end} · {item.detail}</p>{item.decision && <p>{item.decision}</p>}
             {access.people && item.status === "Pending" && item.user !== me.id && <Form action="decideRequest" submit={(values) => submit({ ...values, id: item._id })} label="Save decision">
               <Field name="status" label="Decision" options={["Approved", "Rejected"]} />
@@ -168,11 +190,11 @@ export default function Workspace() {
         </>}
         {tab === "Projects" && <>
           {access.projects && <div className={styles.grid}>
-            <Panel title="New client"><Form action="client" submit={submit} label="Create client"><Field name="name" label="Client name" /></Form></Panel>
-            <Panel title="New project"><Form action="project" submit={submit} label="Create project">
+            <Expandable title="New client"><Form action="client" submit={submit} label="Create client"><Field name="name" label="Client name" /></Form></Expandable>
+            <Expandable title="New project"><Form action="project" submit={submit} label="Create project">
               <Field name="name" label="Project name" /><Field name="client" label="Client" options={clients.map((client) => [client._id, client.name])} />
               <Field name="deadline" label="Deadline" type="date" /><Field name="members" label="Team members" options={employeeOptions} multiple required={false} />
-            </Form></Panel>
+            </Form></Expandable>
           </div>}
           <Panel title="Project board">
             {project ? <>
@@ -187,7 +209,7 @@ export default function Workspace() {
               </Form></details>}
               <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
                 const column = board.filter((task) => task.status === status);
-                return <section key={status} aria-label={status} onDragOver={(event) => {
+                return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
                   if (event.dataTransfer.types.includes("application/x-decors-task")) event.preventDefault();
                 }} onDrop={(event) => {
                   event.preventDefault();
@@ -215,7 +237,7 @@ export default function Workspace() {
           <Panel title="Payslips"><Rows items={payroll} empty="No payslips available." render={(item) => {
             const next = { Draft: "Review", Review: "Approved", Approved: "Paid" }[item.status];
             const available = ["Approved", "Paid"].includes(item.status);
-            return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status}>{item.status}</span></div>
+            return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
               <p>Net pay {bdt.format(item.net / 100)}</p>
               {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
               <div className={styles.actions}>
@@ -238,16 +260,28 @@ export default function Workspace() {
           <Form action="message" label="Send message" submit={(values) => submit({ ...values, recipient: thread })}><Field name="body" label="Message" maxLength={4000} /></Form></>}
         </Panel>}
         {tab === "People" && <>
-          {access.accounts && <Panel title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
+          {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
             <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
             <Field name="designation" label="Designation" /><Field name="department" label="Department" /><Field name="joined" label="Joining date" type="date" />
             <Field name="role" label="Role" options={Object.entries(roleNames).filter(([role]) => role !== "admin")} />
             <Field name="password" label="Initial password" type="password" minLength={12} maxLength={72} autoComplete="new-password" />
-          </Form></Panel>}
-          <Panel title="Employee directory"><Rows items={people} empty="No employee accounts yet." render={(person) => <>
+          </Form></Expandable>}
+          <Panel title="Pending registrations"><Rows items={people.filter((person) => person.registrationStatus === "pending")} empty="No registrations waiting for review." render={(person) => <>
+            <div className={styles.row}><strong>{person.name}</strong><span className={styles.status} data-status="Pending">Pending review</span></div>
+            <p>{person.email} · {person.designation} · {person.department}</p>
+            <p>{person.phone} · Joining {person.joined}</p>
+            <details><summary>Contact details</summary><p>{person.address || "No address provided"}</p><p>{person.emergencyContact || "No emergency contact provided"}</p></details>
+            <Form action="reviewRegistration" label="Save decision" submit={(values) => submit({ ...values, id: person._id, verified: values.verified === "on" })}>
+              <Field name="decision" label="Decision" options={[["approved", "Approve employee"], ["declined", "Decline registration"]]} />
+              <label className={styles.checkbox}><input type="checkbox" name="verified" /> I verified this employee’s identity and work email ownership.</label>
+            </Form>
+          </>} /></Panel>
+          <Panel title="Employee directory"><Rows items={people.filter((person) => person.registrationStatus !== "pending")} empty="No employee accounts yet." render={(person) => <>
             <div className={styles.row}><strong>{person.name}</strong><span className={styles.status}>{roleNames[person.workspaceRole]}</span></div>
             <p>{person.designation} · {person.department} · {person.email} · {person.joined}</p>
-            {access.accounts && <div className={styles.actions}>
+            {person.registrationStatus === "declined" && <p>Registration declined</p>}
+            {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
+            {access.accounts && person.registrationStatus !== "declined" && <div className={styles.actions}>
               <button onClick={() => submit({ action: "setAccountActive", id: person._id, active: !person.isActive })}>{person.isActive ? "Deactivate" : "Reactivate"}</button>
               {person.isActive && !person.emailVerifiedAt && <button onClick={() => {
                 if (window.confirm("Confirm that you independently verified this employee's work email.")) submit({ action: "verifyEmail", id: person._id });
@@ -256,6 +290,14 @@ export default function Workspace() {
             </div>}
           </>} /></Panel>
         </>}
+        {tab === "Profile" && <Panel title="My profile">
+          <dl className={styles.profileDetails}><div><dt>Name</dt><dd>{me.name}</dd></div><div><dt>Work email</dt><dd>{me.email}</dd></div><div><dt>Job title</dt><dd>{me.designation}</dd></div><div><dt>Department</dt><dd>{me.department}</dd></div><div><dt>Joining date</dt><dd>{me.joined}</dd></div></dl>
+          <Form action="updateProfile" submit={async (values) => { await submit(values); return false; }} label="Save contact details">
+            <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />
+            <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
+            <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
+          </Form>
+        </Panel>}
         {tab === "Settings" && <Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
           <Field name="start" label="Office start time in Dhaka" type="time" defaultValue={settings?.start} />
           <Field name="grace" label="Grace period in minutes" type="number" min="0" max="180" defaultValue={settings?.grace} />

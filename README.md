@@ -368,3 +368,12 @@ Run `node --test scripts/internal-operations.test.mjs` for role, task, payroll
 and date rules. Run `npm run build` for the application build. Complete
 authenticated browser, MongoDB, and SMTP verification with the isolated
 environment before rolling out the workspace to employees.
+
+### Employee self-registration
+
+Employees open **Create an employee account** on the workspace sign-in page.
+New registrations appear in **People → Pending registrations**. HR or an
+administrator independently checks the employee identity and work email
+ownership before approving. Approval enables the employee role and records
+the reviewer. Applicants cannot choose a role. Contact information is
+visible to the employee and authorized People staff.

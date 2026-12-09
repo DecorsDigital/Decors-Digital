@@ -61,7 +61,7 @@ async function context(request) {
     check(profile && roles.includes(profile.workspaceRole) && profile.workspaceRole !== "admin");
   }
   const role = profile.workspaceRole;
-  return { id, role, name: profile.name, access: permissions(role), users, db, client };
+  return { id, role, name: profile.name, access: permissions(role), users, db, client, profile };
 }
 
 function collections(db) {
@@ -83,15 +83,15 @@ async function snapshot(actor) {
     recent(ops.requests, access.people ? {} : { user: id }),
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
     recent(ops.tasks, { project: { $in: projects.map((p) => p._id) } }, 500),
-    users.find({ workspaceAccount: true, ...(!access.accounts ? { isActive: true } : {}) },
-      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1 } : {}) } })
+    users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
+      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
     recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }),
     recent(ops.messages, { participants: id }, 150),
     ops.settings.findOne({ _id: "attendance" }),
     ops.leave_balances.find({ year: dhakaDate(new Date()).slice(0, 4), ...(access.people ? {} : { user: id }) }).limit(200).toArray(),
   ]);
-  return { me: { id, name: actor.name, role: actor.role }, access, today: dhakaDate(new Date()),
+  return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
     attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances };
 }
 
@@ -140,10 +140,27 @@ async function mutate(request, actor) {
       });
       break;
     }
+    case "reviewRegistration": {
+      check(access.people);
+      check(["approved", "declined"].includes(input.decision), "Choose a registration decision.", 400);
+      const approved = input.decision === "approved";
+      check(!approved || input.verified === true, "Confirm employee identity and email ownership before approval.", 400);
+      await update(users, { _id: key(), workspaceAccount: true, workspaceRole: "employee", registrationStatus: "pending", isActive: false },
+        { registrationStatus: input.decision, isActive: approved, ...(approved ? { emailVerifiedAt: now } : {}) });
+      break;
+    }
+    case "updateProfile":
+      check(typeof input.phone === "string" && input.phone.trim() && input.phone.length <= 40, "Enter a valid phone number.", 400);
+      check(["address", "emergencyContact"].every((key) => typeof input[key] === "string" && input[key].length <= 300),
+        "Keep optional profile fields within 300 characters.", 400);
+      await update(users, { _id: id, workspaceAccount: true, isActive: true }, {
+        phone: input.phone.trim(), address: input.address.trim(), emergencyContact: input.emergencyContact.trim(),
+      });
+      break;
     case "setAccountActive":
       check(access.accounts);
       check(typeof input.active === "boolean", "Choose an account status.", 400);
-      await update(users, { _id: key(), workspaceAccount: true }, { isActive: input.active });
+      await update(users, { _id: key(), workspaceAccount: true, registrationStatus: { $nin: ["pending", "declined"] } }, { isActive: input.active });
       break;
     case "verifyEmail":
       check(access.accounts);
