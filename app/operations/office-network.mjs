@@ -13,7 +13,7 @@ export function normalizeIp(value) {
   return [high >> 8, high & 255, low >> 8, low & 255].join(".");
 }
 
-const hostingerPreviewHost = "cultured-magenta-boar-43.hostingersite.com";
+const hostingerHosts = ["decorsdigital.com", "cultured-magenta-boar-43.hostingersite.com"];
 
 export function requestIp(request, onVercel = process.env.VERCEL === "1") {
   if (onVercel) return normalizeIp(request.headers.get("x-forwarded-for"));
@@ -21,7 +21,7 @@ export function requestIp(request, onVercel = process.env.VERCEL === "1") {
   // Node hosting may use an internal URL even when its proxy preserves the public Host header.
   const publicHost = request.headers.get("host")?.toLowerCase().replace(/:\d+$/, "");
   const hostnames = [new URL(request.url).hostname, publicHost];
-  const configuredHosts = [hostingerPreviewHost, process.env.OFFICE_NETWORK_HOSTINGER_HOST].filter(Boolean);
+  const configuredHosts = [...hostingerHosts, process.env.OFFICE_NETWORK_HOSTINGER_HOST].filter(Boolean);
   if (!hostnames.some((hostname) => configuredHosts.includes(hostname))) {
     return null;
   }

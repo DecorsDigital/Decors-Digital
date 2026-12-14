@@ -72,6 +72,7 @@ test("Hostinger attendance requires matching proxy IPs and the configured office
   assert.equal(canClock(policy, requestIp(request(office, `${outside}, ${office}`), false)), true);
   assert.equal(canClock(policy, requestIp(request(outside, `${office}, ${outside}`), false)), false);
   assert.equal(requestIp(request(office, outside), false), null);
+  assert.equal(requestIp(request(office, office, "decorsdigital.com"), false), office);
   assert.equal(requestIp(request(office, office, "unconfigured.example"), false), null);
   assert.equal(requestIp(request(outside, office), true), office);
 });
