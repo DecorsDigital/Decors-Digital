@@ -17,6 +17,10 @@ export function dhakaDate(now) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Dhaka" }).format(now);
 }
 
+export function firstAttendanceCorrectionDay(today) {
+  return new Date(Date.parse(today) - 7 * 86400000).toISOString().slice(0, 10);
+}
+
 export function taskTransition(from, to, manages, assigned) {
   if (!statuses.includes(to) || from === to || from === "Completed") return false;
   if (manages) return !["Completed", "Changes Requested"].includes(to) || from === "In Review";

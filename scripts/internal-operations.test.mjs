@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { canClock, requestIp } from "../app/operations/office-network.mjs";
-import { dhakaDate, payrollTransition, permissions, taskTransition } from "../app/operations/rules.mjs";
+import { dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, taskTransition } from "../app/operations/rules.mjs";
 
 test("attendance day rolls over at Dhaka midnight", () => {
   assert.equal(dhakaDate(new Date("2026-12-09T17:59:59Z")), "2026-12-09");
   assert.equal(dhakaDate(new Date("2026-12-09T18:00:00Z")), "2026-12-10");
+});
+
+test("attendance corrections include today and the previous seven Dhaka calendar dates", () => {
+  assert.equal(firstAttendanceCorrectionDay("2027-01-03"), "2026-12-27");
+  assert.equal(firstAttendanceCorrectionDay(dhakaDate(new Date("2026-12-09T18:00:00Z"))), "2026-12-03");
 });
 
 test("employees may submit their own task but may not verify it", () => {

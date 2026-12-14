@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
-import { payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
+import { firstAttendanceCorrectionDay, payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, Icon } from "./workspace-ui";
 import { WorkspaceInbox, Conversation, TaskWindow } from "./workspace-panels";
 import AttendanceMap from "./attendance-map";
@@ -11,6 +11,9 @@ import styles from "./workspace.module.css";
 const endpoint = "/api/admin/operations/";
 const bdt = new Intl.NumberFormat("en-BD", { style: "currency", currency: "BDT" });
 const clock = new Intl.DateTimeFormat("en-BD", { timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit" });
+const attendanceTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
 const descriptions = {
   Overview: "Track your work and see what needs your attention.",
   Time: "Track time on assigned tasks and review manual entries.",
@@ -184,6 +187,7 @@ export default function Workspace() {
   const board = tasks.filter((task) => task.project === project?._id && (!assigneeFilter || task.assignee === assigneeFilter) && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
   const visibleAttendancePerson = (access.people && people.find((person) => person._id === attendancePerson)) || me;
   const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
+  const firstCorrectionDay = firstAttendanceCorrectionDay(today);
   const attendanceReady = attendanceHistory?.person === attendancePerson ? attendanceHistory : null;
   const loggedMinutes = new Map(taskTotals.map((item) => [item._id, item.minutes]));
   const projectMembers = employeeOptions.filter(([id]) => project?.members.includes(id));
@@ -243,11 +247,34 @@ export default function Workspace() {
             {access.people && <label>Employee<select value={attendancePerson} onChange={(event) => setAttendancePerson(event.target.value)}><option value="">My attendance</option>{employeeOptions.filter(([id]) => id !== me.id).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>}
             {attendanceReady ? <AttendanceMap today={today} employee={attendanceEmployee} attendance={attendanceReady.attendance} requests={attendanceReady.leave} policy={settings} /> : <p role="status">Loading attendance activity…</p>}
           </Panel>
-          <Panel title="Attendance history"><Rows items={attendanceReady?.attendance || []} empty="No attendance recorded." render={(entry) => <div className={styles.row}>
-            <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
-            <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
-              {entry.checkOut && <p>{((new Date(entry.checkOut) - new Date(entry.checkIn)) / 3600000).toFixed(2)} hours</p>}</div>
-          </div>} /></Panel>
+          {access.accounts && <Panel title="Correct attendance">
+            <p>Manage records for {attendanceEmployee.name} for the last eight calendar days, including today. Times are in Dhaka time.</p>
+            <Expandable title="Add attendance record" key={attendanceEmployee.id}>
+              <Form action="addAttendance" submit={(values) => submit({ ...values, user: attendanceEmployee.id })} label="Add record">
+                <Field name="day" label="Date" type="date" min={firstCorrectionDay} max={today} />
+                <Field name="checkIn" label="Check-in" type="time" />
+                <Field name="checkOut" label="Check-out (optional)" type="time" required={false} />
+              </Form>
+            </Expandable>
+          </Panel>}
+          <Panel title="Attendance history"><Rows items={attendanceReady?.attendance || []} empty="No attendance recorded." render={(entry) => <>
+            <div className={styles.row}>
+              <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
+              <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
+                {entry.checkOut && <p>{((new Date(entry.checkOut) - new Date(entry.checkIn)) / 3600000).toFixed(2)} hours</p>}</div>
+            </div>
+            {access.accounts && entry.day >= firstCorrectionDay && entry.day <= today && <Expandable title={"Manage " + entry.day}>
+              <Form action="editAttendance" submit={(values) => submit({ ...values, user: entry.user, day: entry.day, version: entry.updatedAt || entry.createdAt || "" })} label="Save correction" keepValues>
+                <Field name="checkIn" label="Check-in (Dhaka time)" type="time" step="1" defaultValue={attendanceTime.format(new Date(entry.checkIn))} />
+                <Field name="checkOut" label="Check-out (optional)" type="time" step="1" required={false} defaultValue={entry.checkOut ? attendanceTime.format(new Date(entry.checkOut)) : ""} />
+              </Form>
+              <button type="button" className={styles.secondary} onClick={() => {
+                if (window.confirm("Delete the attendance record for " + personName(entry.user) + " on " + entry.day + "?")) {
+                  submit({ action: "deleteAttendance", user: entry.user, day: entry.day, version: entry.updatedAt || entry.createdAt || "" });
+                }
+              }}>Delete record</button>
+            </Expandable>}
+          </>} /></Panel>
         </>}
         {tab === "Requests" && <>
           {access.people && <Panel title="Annual leave entitlement"><Form action="leaveEntitlement" submit={submit} label="Set entitlement">
@@ -493,7 +520,7 @@ export default function Workspace() {
               <Field name="bankName" label="Bank name" maxLength={100} defaultValue={ownBank?.bankName} />
               <Field name="branch" label="Bank branch" maxLength={100} />
               <Field name="accountNumber" label="Account number" inputMode="numeric" autoComplete="off" maxLength={40} />
-              <Field name="routing" label="Routing number (optional)" inputMode="numeric" autoComplete="off" maxLength={9} />
+              <Field name="routing" label="Routing number (optional)" required={false} inputMode="numeric" autoComplete="off" maxLength={9} />
             </Form>
           </Panel>
         </>}

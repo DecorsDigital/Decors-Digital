@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { dhakaDate, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -199,6 +199,16 @@ async function mutate(request, actor) {
     check(canClock(policy, requestIp(request)), "Connect to the office network to check in or out. Turn off mobile data or VPN if needed.");
   }
 
+  async function attendanceStatus(user, day, checkIn) {
+    const [wfh, policy] = await Promise.all([
+      ops.requests.findOne({ user, type: "WFH", status: "Approved", start: { $lte: day }, end: { $gte: day } }),
+      ops.settings.findOne({ _id: "attendance" }),
+    ]);
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" }).format(checkIn);
+    const minutesOfDay = (value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+    return wfh ? "WFH" : policy && minutesOfDay(time) > minutesOfDay(policy.start) + policy.grace ? "Late" : "Present";
+  }
+
   const invoiceBytes = (payroll) => payroll.privateInvoicePdf
     ? unseal(payroll.privateInvoicePdf, "invoice:" + payroll._id)
     : payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll);
@@ -285,12 +295,43 @@ async function mutate(request, actor) {
       check(targetHours >= 1 && targetHours <= 24, "Choose a workday target between 1 and 24 hours.", 400);
       await ops.settings.updateOne({ _id: "attendance" }, { $set: { start: input.start, grace: Number(input.grace), workingDays, targetHours, updatedAt: now, updatedBy: id } }, { upsert: true });
       break;
+    case "addAttendance":
+    case "editAttendance":
+    case "deleteAttendance": {
+      check(access.accounts);
+      const day = date(input.day);
+      check(day >= firstAttendanceCorrectionDay(today) && day <= today, "Choose a date within the last eight calendar days, including today.", 400);
+      const user = input.user === id ? id : (await activeUser(input.user))._id;
+      const filter = { _id: day + ":" + user, user, day };
+      if (input.action !== "addAttendance") {
+        const current = await ops.attendance.findOne(filter);
+        check(current && String(current.updatedAt?.toISOString() || current.createdAt?.toISOString() || "") === input.version,
+          "This attendance record changed. Refresh the page and try again.", 409);
+        filter.updatedAt = current.updatedAt ?? { $exists: false };
+        filter.checkIn = current.checkIn;
+        filter.checkOut = current.checkOut ?? null;
+      }
+      if (input.action === "deleteAttendance") {
+        const result = await ops.attendance.deleteOne(filter);
+        check(result.deletedCount, "This attendance record changed. Refresh the page and try again.", 409);
+        break;
+      }
+      const parseTime = (value) => {
+        check(typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value), "Enter a valid Dhaka time.", 400);
+        return new Date(day + "T" + value + "+06:00");
+      };
+      const checkIn = parseTime(input.checkIn);
+      const checkOut = input.checkOut ? parseTime(input.checkOut) : null;
+      check(!checkOut || checkOut >= checkIn, "Check-out must be at or after check-in.", 400);
+      check(checkIn <= now && (!checkOut || checkOut <= now), "Attendance times cannot be in the future.", 400);
+      const status = await attendanceStatus(user, day, checkIn);
+      const changes = { checkIn, checkOut, status };
+      if (input.action === "addAttendance") await ops.attendance.insertOne({ _id: filter._id, user, day, ...changes, ...record });
+      else await update(ops.attendance, filter, changes);
+      break;
+    }
     case "checkIn": {
-      const wfh = await ops.requests.findOne({ user: id, type: "WFH", status: "Approved", start: { $lte: today }, end: { $gte: today } });
-      const policy = await ops.settings.findOne({ _id: "attendance" });
-      const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" }).format(now);
-      const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-      const status = wfh ? "WFH" : policy && minutes(time) > minutes(policy.start) + policy.grace ? "Late" : "Present";
+      const status = await attendanceStatus(id, today, now);
       await ops.attendance.insertOne({ _id: today + ":" + id, user: id, day: today, checkIn: now, checkOut: null, status, ...record });
       break;
     }
