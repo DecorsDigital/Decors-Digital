@@ -147,10 +147,11 @@ async function snapshot(actor, request) {
   const bankProfiles = await ops.bank_details.find({ _id: { $in: bankIds } }, {
     projection: { bankName: 1, lastFour: 1, updatedAt: 1 },
   }).toArray();
+  const currentIp = requestIp(request);
   return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
     attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles,
-    officeNetwork: { enabled: Boolean(officePolicy?.enabled), ...(access.accounts
-      ? { ips: officePolicy?.ips || [], currentIp: requestIp(request) } : {}) } };
+    officeNetwork: { enabled: Boolean(officePolicy?.enabled), allowed: canClock(officePolicy, currentIp), ...(access.accounts
+      ? { ips: officePolicy?.ips || [], currentIp } : {}) } };
 }
 
 async function mutate(request, actor) {

@@ -225,7 +225,7 @@ export default function Workspace() {
       <fieldset disabled={busy} className={styles.body}>
         {["Overview", "Attendance"].includes(tab) && <section className={styles.workday}>
           <div><div className={styles.metricIcon} data-tone="teal"><Icon name="Attendance" /></div><div><h2>Today’s attendance</h2><p>{todayEntry?.status || "You haven’t checked in yet."}
-            {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p>{officeNetwork?.enabled && <p>Office network required for clock-in and clock-out.</p>}</div></div>
+            {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p>{officeNetwork?.enabled && <p>{officeNetwork.allowed ? "Office network verified." : "Office network required for clock-in and clock-out."}</p>}</div></div>
           {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}<Icon name="Arrow" /></button>}
         </section>}
         {tab === "Overview" && <>
