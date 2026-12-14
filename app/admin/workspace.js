@@ -78,6 +78,12 @@ export default function Workspace() {
   const [attendancePerson, setAttendancePerson] = useState("");
   const [attendanceHistory, setAttendanceHistory] = useState(null);
   const [notice, setNotice] = useState("");
+  const [payrollEmployee, setPayrollEmployee] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3200);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const load = useCallback(async () => {
     const response = await fetch(endpoint, { cache: "no-store" });
@@ -161,7 +167,10 @@ export default function Workspace() {
     {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
   </Panel></main>;
 
-  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork } = data;
+  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, bankProfiles = [] } = data;
+  const banking = new Map(bankProfiles.map((item) => [item._id, item]));
+  const selectedBank = banking.get(payrollEmployee);
+  const ownBank = banking.get(me.id);
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || "Team member";
@@ -196,14 +205,14 @@ export default function Workspace() {
   return <div className={styles.shell} data-theme={theme}>
     <aside className={styles.sidebar}>
       <div className={styles.sideHeader}><Brand /><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
-      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} />{name}{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
+      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} />{name === "Profile" ? "My settings" : name}{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
         {access.finance && <a href="https://decorsdigital.com/admin/expenses/"><Icon name="Finance" />Finance tracker<Icon name="Arrow" /></a>}
       </nav>
       <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
       <header className={styles.header}>
-        <div><h1>{tab}</h1><p>{descriptions[tab]}</p></div>
+        <div><h1>{tab === "Profile" ? "My settings" : tab}</h1><p>{descriptions[tab]}</p></div>
         <div className={styles.toolbar}>
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
@@ -212,7 +221,7 @@ export default function Workspace() {
         </div>
       </header>
       {error && <p className={styles.alert} role="alert">{error}</p>}
-      {notice && <p className={styles.notice} role="status">{notice}</p>}
+      {notice && <div className={styles.saveToast} role="status"><span aria-hidden="true">✓</span>{notice}</div>}
       <fieldset disabled={busy} className={styles.body}>
         {["Overview", "Attendance"].includes(tab) && <section className={styles.workday}>
           <div><div className={styles.metricIcon} data-tone="teal"><Icon name="Attendance" /></div><div><h2>Today’s attendance</h2><p>{todayEntry?.status || "You haven’t checked in yet."}
@@ -383,19 +392,27 @@ export default function Workspace() {
         </>}
         {tab === "Payroll" && <>
           {access.payroll && <Panel title="Create payroll draft"><Form action="payroll" submit={submit} label="Create draft">
-            <Field name="user" label="Employee" options={employeeOptions} /><Field name="period" label="Payroll month" type="month" />
+            <label>Employee<select name="user" value={payrollEmployee} required onChange={(event) => setPayrollEmployee(event.target.value)}>
+              <option value="">Select employee</option>{employeeOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select></label>
+            <Field name="period" label="Payroll month" type="month" />
+            <Field name="dueDate" label="Invoice due date (optional)" type="date" required={false} />
+            {payrollEmployee && <p>{selectedBank ? selectedBank.bankName + " · account ending " + selectedBank.lastFour : "No banking details saved for this employee yet."}</p>}
             <Field name="basic" label="Basic salary in BDT" inputMode="decimal" /><Field name="additions" label="Additional earnings in BDT" defaultValue="0" inputMode="decimal" />
             <Field name="deductions" label="Deductions in BDT" defaultValue="0" inputMode="decimal" /><Field name="reason" label="Adjustment reason" required={false} />
           </Form></Panel>}
           <Panel title="Payslips"><Rows items={payroll} empty="No payslips available." render={(item) => {
             const next = { Draft: "Review", Review: "Approved", Approved: "Paid" }[item.status];
             const available = ["Approved", "Paid"].includes(item.status);
+            const bank = item.invoiceBank || (access.payroll ? banking.get(item.user) : null);
             return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
               <p>Net pay {bdt.format(item.net / 100)}</p>
+              {bank && <p>{bank.bankName} · account ending {bank.lastFour}</p>}
+              {available && access.payroll && !item.invoiceNumber && !bank && <p>Banking details required before generating the invoice.</p>}
               {item.invoiceNumber && <p>Invoice {item.invoiceNumber}</p>}
               {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
               <div className={styles.actions}>
-                {available && access.payroll && !item.invoiceNumber && <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>Generate payslip invoice</button>}
+                {available && access.payroll && !item.invoiceNumber && bank && <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>Generate payslip invoice</button>}
                 {available && (item.invoiceNumber || item.delivery === "Sent") && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
                 {available && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) && <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}
@@ -452,14 +469,25 @@ export default function Workspace() {
             </div>}
           </>} /></Panel>
         </>}
-        {tab === "Profile" && <Panel title="My profile">
+        {tab === "Profile" && <><Panel title="My profile">
           <dl className={styles.profileDetails}><div><dt>Name</dt><dd>{me.name}</dd></div><div><dt>Work email</dt><dd>{me.email}</dd></div><div><dt>Job title</dt><dd>{me.designation}</dd></div><div><dt>Department</dt><dd>{me.department}</dd></div><div><dt>Joining date</dt><dd>{me.joined}</dd></div></dl>
           <Form action="updateProfile" submit={async (values) => { await submit(values); return false; }} label="Save contact details">
             <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />
             <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
             <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
           </Form>
-        </Panel>}
+        </Panel>
+          <Panel title="Payroll banking details">
+            <p>{ownBank ? ownBank.bankName + " · account ending " + ownBank.lastFour + ". Enter complete details to replace this account." : "Add the bank account you use to receive payroll."}</p>
+            <Form action="saveBankDetails" submit={submit} label="Save banking details">
+              <Field name="holder" label="Account holder name" maxLength={100} />
+              <Field name="bankName" label="Bank name" maxLength={100} defaultValue={ownBank?.bankName} />
+              <Field name="branch" label="Bank branch" maxLength={100} />
+              <Field name="accountNumber" label="Account number" inputMode="numeric" autoComplete="off" maxLength={40} />
+              <Field name="routing" label="Routing number (optional)" inputMode="numeric" autoComplete="off" maxLength={9} />
+            </Form>
+          </Panel>
+        </>}
         {tab === "Settings" && <><Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
           <Field name="start" label="Office start time in Dhaka" type="time" defaultValue={settings?.start} />
           <Field name="grace" label="Grace period in minutes" type="number" min="0" max="180" defaultValue={settings?.grace} />

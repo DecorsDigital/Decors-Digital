@@ -1,3 +1,4 @@
+import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
@@ -68,7 +69,7 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
@@ -129,7 +130,7 @@ async function snapshot(actor, request) {
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
       { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
-    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0 } }),
+    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0, privateInvoicePdf: 0 } }),
     recent(ops.messages, { participants: id }, 150, { projection: { sender: 1, senderName: 1, participants: 1 } }),
     ops.settings.findOne({ _id: "attendance" }),
     recent(ops.time_entries, access.accounts ? {} : { user: id }, 500),
@@ -142,8 +143,12 @@ async function snapshot(actor, request) {
     ]).toArray(),
     ops.settings.findOne({ _id: "office-network" }),
   ]);
+  const bankIds = access.payroll ? [...new Set([id, ...people.map((person) => person._id), ...payroll.map((item) => item.user)])] : [id];
+  const bankProfiles = await ops.bank_details.find({ _id: { $in: bankIds } }, {
+    projection: { bankName: 1, lastFour: 1, updatedAt: 1 },
+  }).toArray();
   return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
-    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals,
+    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles,
     officeNetwork: { enabled: Boolean(officePolicy?.enabled), ...(access.accounts
       ? { ips: officePolicy?.ips || [], currentIp: requestIp(request) } : {}) } };
 }
@@ -193,7 +198,24 @@ async function mutate(request, actor) {
     check(canClock(policy, requestIp(request)), "Connect to the office network to check in or out. Turn off mobile data or VPN if needed.");
   }
 
+  const invoiceBytes = (payroll) => payroll.privateInvoicePdf
+    ? unseal(payroll.privateInvoicePdf, "invoice:" + payroll._id)
+    : payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll);
+
   switch (input.action) {
+    case "saveBankDetails": {
+      check(actor.profile.workspaceAccount === true && actor.profile.isActive === true);
+      const account = field(input.accountNumber, 40).replace(/[ -]/g, "");
+      check(/^\d{6,30}$/.test(account), "Enter a bank account number with 6 to 30 digits.", 400);
+      const bankName = field(input.bankName, 100);
+      const details = { account, bankName, holder: field(input.holder, 100), branch: field(input.branch, 100),
+        routing: typeof input.routing === "string" && input.routing.trim() ? field(input.routing, 20) : "" };
+      check(!details.routing || /^\d{9}$/.test(details.routing), "Enter a 9-digit routing number or leave it blank.", 400);
+      await ops.bank_details.updateOne({ _id: id }, { $set: {
+        bankName, lastFour: account.slice(-4), privateDetails: seal(JSON.stringify(details), "bank:" + id), updatedAt: now,
+      } }, { upsert: true });
+      break;
+    }
     case "officeNetwork": {
       check(access.accounts);
       check(typeof input.enabled === "boolean" && typeof input.ips === "string", "Enter valid office network settings.", 400);
@@ -446,7 +468,7 @@ async function mutate(request, actor) {
       const deductions = money(input.deductions);
       check(basic + additions >= deductions, "Deductions exceed gross pay.", 400);
       await ops.payroll.insertOne({ _id: period + ":" + employee._id, user: employee._id, employee: employee.name,
-        designation: employee.designation, period, basic, additions, deductions, net: basic + additions - deductions,
+        designation: employee.designation, period, dueDate: input.dueDate ? date(input.dueDate) : null, basic, additions, deductions, net: basic + additions - deductions,
         reason: additions || deductions ? field(input.reason, 1000) : "", status: "Draft", ...record });
       break;
     }
@@ -465,9 +487,13 @@ async function mutate(request, actor) {
       check(payroll);
       if (!payroll.invoiceNumber) {
         const invoiceNumber = "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
-        const invoicePdf = payslip({ ...payroll, invoiceNumber });
+        const banking = await ops.bank_details.findOne({ _id: payroll.user });
+        check(banking?.privateDetails, "This employee needs to save their banking details before you can generate their invoice.", 409);
+        const bank = JSON.parse(unseal(banking.privateDetails, "bank:" + payroll.user).toString("utf8"));
+        const privateInvoicePdf = seal(payslip({ ...payroll, invoiceNumber, bank, generatedAt: now }), "invoice:" + payroll._id);
+        const invoiceBank = { bankName: bank.bankName, lastFour: bank.account.slice(-4) };
         await ops.payroll.updateOne({ _id: payroll._id, invoiceNumber: { $exists: false } },
-          { $set: { invoiceNumber, invoicePdf, generatedAt: now, generatedBy: id } });
+          { $set: { invoiceNumber, privateInvoicePdf, invoiceBank, generatedAt: now, generatedBy: id } });
       }
       break;
     }
@@ -475,7 +501,7 @@ async function mutate(request, actor) {
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] },
         ...(access.payroll ? {} : { user: id }) });
       check(payroll?.invoiceNumber || payroll?.delivery === "Sent", "Generate the payslip invoice first.", 409);
-      return new Response(payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll), { headers: {
+      return new Response(invoiceBytes(payroll), { headers: {
         "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
         "Content-Disposition": 'attachment; filename="payslip-' + payroll.period + '.pdf"',
       } });
@@ -495,7 +521,7 @@ async function mutate(request, actor) {
       try {
         await sendWorkspaceMail({ to: employee.email,
           subject: "Decors Digital payslip, " + payroll.period, text: "Your approved payslip is attached.",
-          attachments: [{ filename: "payslip-" + payroll.period + ".pdf", content: payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll) }],
+          attachments: [{ filename: "payslip-" + payroll.period + ".pdf", content: invoiceBytes(payroll) }],
         });
       } catch (error) {
         if (["EAUTH", "EENVELOPE"].includes(error.code)) {
