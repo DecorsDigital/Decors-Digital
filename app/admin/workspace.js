@@ -161,7 +161,7 @@ export default function Workspace() {
     {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
   </Panel></main>;
 
-  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals } = data;
+  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork } = data;
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || "Team member";
@@ -216,7 +216,7 @@ export default function Workspace() {
       <fieldset disabled={busy} className={styles.body}>
         {["Overview", "Attendance"].includes(tab) && <section className={styles.workday}>
           <div><div className={styles.metricIcon} data-tone="teal"><Icon name="Attendance" /></div><div><h2>Today’s attendance</h2><p>{todayEntry?.status || "You haven’t checked in yet."}
-            {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p></div></div>
+            {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p>{officeNetwork?.enabled && <p>Office network required for clock-in and clock-out.</p>}</div></div>
           {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}<Icon name="Arrow" /></button>}
         </section>}
         {tab === "Overview" && <>
@@ -460,12 +460,14 @@ export default function Workspace() {
             <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
           </Form>
         </Panel>}
-        {tab === "Settings" && <Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
+        {tab === "Settings" && <><Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
           <Field name="start" label="Office start time in Dhaka" type="time" defaultValue={settings?.start} />
           <Field name="grace" label="Grace period in minutes" type="number" min="0" max="180" defaultValue={settings?.grace} />
           <Field name="targetHours" label="Workday target hours" type="number" min="1" max="24" step="0.25" defaultValue={settings?.targetHours || 7} />
           <Field name="workingDays" label="Scheduled workdays" options={["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, index) => [String(index), name])} multiple required={false} defaultValue={(settings?.workingDays || []).map(String)} />
-        </Form></Panel>}
+        </Form></Panel>
+          <OfficeNetworkSettings key={JSON.stringify(officeNetwork)} policy={officeNetwork} submit={submit} />
+        </>}
       </fieldset>
     </main>
   </div>;
@@ -501,4 +503,28 @@ function TaskForm({ project, projectMembers, task, submit }) {
     <Field name="deadline" label="Due date" type="date" defaultValue={task?.deadline} />
     <Field name="estimate" label="Estimated hours" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
   </Form>;
+}
+
+function OfficeNetworkSettings({ policy, submit }) {
+  const [ips, setIps] = useState(policy?.ips?.join(", ") || "");
+  const [enabled, setEnabled] = useState(Boolean(policy?.enabled));
+  const currentIp = policy?.currentIp;
+  return <Panel title="Office network for attendance">
+    <p>Allow clock-in and clock-out only from your office’s public IP. Configure this while connected to the office Wi-Fi with your VPN off.</p>
+    <form className={styles.form} onSubmit={(event) => {
+      event.preventDefault();
+      void submit({ action: "officeNetwork", enabled, ips });
+    }}>
+      <label>Allowed public IP addresses<input value={ips} onChange={(event) => setIps(event.target.value)} maxLength={500} required={enabled}
+        aria-describedby="office-network-help" placeholder="IPv4 or IPv6, separated by commas" /></label>
+      {currentIp && <button type="button" onClick={() => {
+        const existing = ips.split(/[\s,]+/).filter(Boolean);
+        if (!existing.includes(currentIp)) setIps([...existing, currentIp].join(", "));
+      }}>Add current connection IP</button>}
+      <label className={styles.checkbox}><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+        Restrict clock-in and clock-out</label>
+      <button className={styles.primary}>Save office network</button>
+    </form>
+    <p id="office-network-help">Use the address assigned by your ISP. If the office uses separate IPv4 and IPv6 addresses, add both.</p>
+  </Panel>;
 }

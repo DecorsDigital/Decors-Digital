@@ -1,3 +1,4 @@
+import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { minutes } from "../../../operations/activity.mjs";
@@ -114,13 +115,13 @@ async function attendanceHistory(actor, employee) {
   return { attendance, leave };
 }
 
-async function snapshot(actor) {
+async function snapshot(actor, request) {
   const { id, users, access } = actor;
   const ops = collections(actor.db);
   const projects = await ops.projects.find(projectScope(actor)).sort({ createdAt: -1 }).limit(100).toArray();
   const recent = (collection, query, limit = 100, options) => collection.find(query, options).sort({ createdAt: -1, _id: -1 }).limit(limit).toArray();
   const projectIds = projects.map((project) => project._id);
-  const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals] = await Promise.all([
+  const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals, officePolicy] = await Promise.all([
     recent(ops.attendance, { user: id }, 200),
     recent(ops.requests, access.people ? {} : { user: id }),
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
@@ -139,9 +140,12 @@ async function snapshot(actor) {
       { $match: { project: { $in: projectIds }, status: { $in: ["Tracked", "Approved"] } } },
       { $group: { _id: "$task", minutes: { $sum: "$duration" } } },
     ]).toArray(),
+    ops.settings.findOne({ _id: "office-network" }),
   ]);
   return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
-    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals };
+    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals,
+    officeNetwork: { enabled: Boolean(officePolicy?.enabled), ...(access.accounts
+      ? { ips: officePolicy?.ips || [], currentIp: requestIp(request) } : {}) } };
 }
 
 async function mutate(request, actor) {
@@ -184,7 +188,24 @@ async function mutate(request, actor) {
     return task;
   };
 
+  if (["checkIn", "checkOut"].includes(input.action)) {
+    const policy = await ops.settings.findOne({ _id: "office-network" });
+    check(canClock(policy, requestIp(request)), "Connect to the office network to check in or out. Turn off mobile data or VPN if needed.");
+  }
+
   switch (input.action) {
+    case "officeNetwork": {
+      check(access.accounts);
+      check(typeof input.enabled === "boolean" && typeof input.ips === "string", "Enter valid office network settings.", 400);
+      const addresses = input.ips.split(/[\s,]+/).filter(Boolean).map(normalizeIp);
+      check(addresses.length <= 10 && addresses.every(Boolean), "Enter up to 10 individual IPv4 or IPv6 addresses.", 400);
+      check(!input.enabled || addresses.length, "Add an office public IP before enabling the restriction.", 400);
+      check(!input.enabled || process.env.VERCEL === "1", "Office network enforcement requires a trusted Vercel deployment.", 400);
+      await ops.settings.updateOne({ _id: "office-network" }, {
+        $set: { enabled: input.enabled, ips: [...new Set(addresses)], updatedAt: now, updatedBy: id },
+      }, { upsert: true });
+      break;
+    }
     case "markInboxRead":
       await markInboxRead(actor, ops, field(input.target, 400));
       break;
@@ -543,7 +564,7 @@ async function handle(request, write) {
     if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
     else if (query.has("inbox")) result = await workspaceInbox(actor, ops);
     else if (query.has("channel")) result = await conversationHistory(actor, ops, query);
-    else result = await snapshot(actor);
+    else result = await snapshot(actor, request);
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });
