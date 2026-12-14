@@ -13,8 +13,20 @@ export function normalizeIp(value) {
   return [high >> 8, high & 255, low >> 8, low & 255].join(".");
 }
 
+const hostingerPreviewHost = "cultured-magenta-boar-43.hostingersite.com";
+
 export function requestIp(request, onVercel = process.env.VERCEL === "1") {
-  return onVercel ? normalizeIp(request.headers.get("x-forwarded-for")) : null;
+  if (onVercel) return normalizeIp(request.headers.get("x-forwarded-for"));
+
+  const hostname = new URL(request.url).hostname;
+  if (hostname !== hostingerPreviewHost && hostname !== process.env.OFFICE_NETWORK_HOSTINGER_HOST) {
+    return null;
+  }
+
+  // Enable only on Hostinger hosts where the proxy overwrites X-Real-IP and appends the client IP.
+  const realIp = normalizeIp(request.headers.get("x-real-ip"));
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",").at(-1);
+  return realIp === normalizeIp(forwarded) ? realIp : null;
 }
 
 export function canClock(policy, ip) {

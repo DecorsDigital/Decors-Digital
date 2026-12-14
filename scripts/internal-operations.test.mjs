@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { canClock, requestIp } from "../app/operations/office-network.mjs";
 import { dhakaDate, payrollTransition, permissions, taskTransition } from "../app/operations/rules.mjs";
 
 test("attendance day rolls over at Dhaka midnight", () => {
@@ -57,4 +58,20 @@ test("decimal hours are stored as minutes", () => {
   assert.equal(minutes("1.25"), 75);
   assert.equal(minutes("0"), null);
   assert.equal(minutes("-7"), null);
+});
+
+test("Hostinger attendance requires matching proxy IPs and the configured office IP", () => {
+  const hostname = "cultured-magenta-boar-43.hostingersite.com";
+  const office = "182.48.93.72";
+  const outside = "192.0.2.12";
+  const policy = { enabled: true, ips: [office] };
+  const request = (realIp, forwarded, host = hostname) => new Request(`https://${host}/api/admin/operations/`, {
+    headers: { "x-real-ip": realIp, "x-forwarded-for": forwarded },
+  });
+
+  assert.equal(canClock(policy, requestIp(request(office, `${outside}, ${office}`), false)), true);
+  assert.equal(canClock(policy, requestIp(request(outside, `${office}, ${outside}`), false)), false);
+  assert.equal(requestIp(request(office, outside), false), null);
+  assert.equal(requestIp(request(office, office, "unconfigured.example"), false), null);
+  assert.equal(requestIp(request(outside, office), true), office);
 });
