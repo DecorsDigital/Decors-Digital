@@ -1,5 +1,6 @@
 "use client";
 
+import { departments, designations } from "../../../operations/employee.mjs";
 import { useEffect, useRef, useState } from "react";
 import { Brand } from "../../workspace-ui";
 import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
@@ -7,7 +8,7 @@ import styles from "./signup.module.css";
 
 const steps = [
   ["Contact", "How we’ll reach you", "Use the email address you want HR to associate with your account."],
-  ["Employment", "Your role at Decors Digital", "Enter your job details as they appear in your offer or joining letter."],
+  ["Employment", "Your role at Decors Ways", "Enter your job details as they appear in your offer or joining letter."],
   ["Security", "Set your sign-in password", "Your email confirmation link will be sent after you submit."],
 ];
 
@@ -153,8 +154,8 @@ export default function EmployeeSignup() {
             </>}
             {step === 1 && <>
               <div className={styles.pair}>
-                {field("designation", "Job title", { autoComplete: "organization-title", maxLength: 120, required: true })}
-                {field("department", "Department", { maxLength: 120, required: true })}
+                <label>Employee role<select {...bind("designation")} required><option value="">Select a role</option>{designations.map((role) => <option key={role}>{role}</option>)}</select></label>
+                <label>Department<select {...bind("department")} required><option value="">Select a department</option>{departments.map((department) => <option key={department}>{department}</option>)}</select></label>
               </div>
               {field("joined", "Joining date", { type: "date", required: true })}
               <details className={styles.optional} open={values.address || values.emergencyContact ? true : undefined}>

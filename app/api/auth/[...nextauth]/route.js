@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import NextAuth from "next-auth";
+import { encode } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
 import clientPromise from "../../../utils/mongodb";
 
@@ -8,6 +9,7 @@ const handler = NextAuth({
     CredentialsProvider({
       credentials: {
         username: { label: "Username", type: "text" },
+        remember: { label: "Remember me", type: "text" },
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials) {
@@ -46,7 +48,7 @@ const handler = NextAuth({
             throw new Error(user.emailVerifiedAt ? "WorkspacePendingApproval" : "WorkspaceConfirmEmail");
           }
           if (user.isActive !== true) throw new Error("WorkspaceInactive");
-          return { id: user._id.toString(), username: user.username, name: user.name || user.username, email: user.email, role: "user" };
+          return { id: user._id.toString(), username: user.username, name: user.name || user.username, email: user.email, role: "user", remember: credentials.remember === "yes" };
         } catch (error) {
           if (["WorkspaceRateLimit", "WorkspacePendingApproval", "WorkspaceConfirmEmail", "WorkspaceInactive"].includes(error.message)) throw error;
           console.error("Workspace sign-in service failed", error.name, error.code);
@@ -55,10 +57,11 @@ const handler = NextAuth({
       },
     }),
   ],
-  session: { strategy: "jwt", maxAge: 86400 },
+  session: { strategy: "jwt", maxAge: 30 * 86400 },
+  jwt: { encode: (options) => encode({ ...options, maxAge: options.token?.remember ? 30 * 86400 : 86400 }) },
   callbacks: {
     jwt({ token, user }) {
-      if (user) Object.assign(token, { role: user.role, username: user.username, id: user.id });
+      if (user) Object.assign(token, { role: user.role, username: user.username, id: user.id, remember: user.remember === true });
       return token;
     },
     session({ session, token }) {

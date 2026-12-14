@@ -2,7 +2,7 @@
 
 import { signIn } from "next-auth/react";
 import { useState } from "react";
-import { AuthFrame } from "../../workspace-ui";
+import { AuthFrame, WorkspaceLoader } from "../../workspace-ui";
 import styles from "../../workspace.module.css";
 
 const messages = {
@@ -17,19 +17,23 @@ const messages = {
 export default function SignInPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   async function submit(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
+    setNeedsConfirmation(false);
     try {
       await fetch("/api/admin/logout/", { method: "POST" });
       const result = await signIn("credentials", {
         username: form.get("username"),
         password: form.get("password"),
+        remember: form.has("remember") ? "yes" : "no",
         redirect: false,
       });
       if (!result?.ok || result.error) {
+        setNeedsConfirmation(result?.error === "WorkspaceConfirmEmail");
         setError(messages[result?.error] || "Sign-in failed. Check your credentials and try again.");
         return;
       }
@@ -57,13 +61,17 @@ export default function SignInPage() {
     }
   }
 
-  return <AuthFrame title="Sign in to your workspace" description="Use your Decors Digital account to continue.">
+  return <AuthFrame title="Sign in to your workspace" description="Use your Decors Ways account to continue.">
+    {busy && <WorkspaceLoader overlay label="Signing in" />}
     <form onSubmit={submit} className={styles.signinForm}>
       <label>Username or work email<input name="username" autoComplete="username" required /></label>
       <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
-      <a href="/admin/auth/forgot-password/">Forgot password?</a>
-      <a href="/admin/auth/employee-resend/">Resend employee confirmation</a>
+      <div className={styles.signinOptions}>
+        <label><input name="remember" type="checkbox" />Remember me</label>
+        <a href="/admin/auth/forgot-password/">Forgot password?</a>
+      </div>
       {error && <p className={styles.alert} role="alert">{error}</p>}
+      {needsConfirmation && <a href="/admin/auth/employee-resend/">Resend confirmation email</a>}
       <button className={styles.primary} disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
       <p>New employee? <a href="/admin/auth/employee-signup/">Create an employee account</a></p>
     </form>

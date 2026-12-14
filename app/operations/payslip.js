@@ -61,16 +61,16 @@ export function payslip(record) {
   };
 
   doc.addImage(invoiceLogo, "PNG", 51.725, 60.58, 62.611, 55.537);
-  write("Decor's Digital", 60.12, 134.18, { bold: true });
+  write("Decors Ways", 60.12, 134.18, { bold: true });
   write("Jannat Tower, 8B, Road 02, South Khulshi,", 60.12, 146.90, { color: gray });
   write("Chattogram, Bangladesh", 60.12, 159.62, { color: gray });
   write("4225", 60.12, 172.34, { color: gray });
 
-  rightText("INVOICE", 69.84, { size: 12.48, bold: true, color: red });
+  rightText("SALARY INVOICE", 69.84, { size: 12.48, bold: true, color: red });
   rightText(record.invoiceNumber ? "# " + record.invoiceNumber : "", 85.34, { bold: true, color: gray });
   rightText(record.status === "Paid" ? "PAID" : "DUE", 98.06, { bold: true, color: [255, 0, 0] });
   rightText("Bill To: " + record.employee, 110.78, { bold: true });
-  rightText(record.designation || "", 123.50, { bold: true, color: gray });
+  rightText([record.designation, record.employeeId].filter(Boolean).join(" · "), 123.50, { bold: true, color: gray });
   rightText("Payroll Period: " + record.period, 136.22, { color: gray });
   rightText("Invoice Date: " + date(record.generatedAt || record.approvedAt || record.createdAt), 161.66);
   if (record.dueDate) rightText("Due Date: " + date(record.dueDate), 174.38);

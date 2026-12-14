@@ -81,3 +81,12 @@ test("Hostinger attendance requires matching proxy IPs and the configured office
   assert.equal(requestIp(request(office, office, "unconfigured.example"), false), null);
   assert.equal(requestIp(request(outside, office), true), office);
 });
+
+test("employee IDs are stable for existing signup records and preserve assigned IDs", async () => {
+  const { employeeId } = await import("../app/operations/employee-id.mjs");
+  const profile = { _id: "ops:employee@example.test", joined: "2026-12-14" };
+  const identifier = employeeId(profile);
+  assert.match(identifier, /^DW-20261214-[0-9A-F]{12}$/);
+  assert.notEqual(identifier, employeeId({ ...profile, _id: "ops:other@example.test" }));
+  assert.equal(identifier, employeeId({ ...profile, joined: "2027-01-01", employeeId: identifier }));
+});

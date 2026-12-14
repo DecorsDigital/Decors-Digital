@@ -1,6 +1,9 @@
 import styles from "./workspace.module.css";
 
 const icons = {
+  Delete: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7",
+  Mail: "M3 5h18v14H3z M3 6l9 7 9-7",
+  Sidebar: "M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3",
   Notifications: "M18 8a6 6 0 0 0-12 0v5l-2 3h16l-2-3z M10 20h4",
   Attachment: "M8 13l6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l8-8",
   Theme: "M20 15a8 8 0 0 1-11-11 8 8 0 1 0 11 11",
@@ -26,7 +29,7 @@ export function Icon({ name }) {
 }
 
 export function Brand() {
-  return <div className={styles.brand}><span>DD</span><div><strong>Decors Digital</strong><small>Operations workspace</small></div></div>;
+  return <div className={styles.brand}><img src="/assets/images/logos/decors-ways.webp" alt="" width="40" height="40" /><div><strong>Decors Ways</strong><small>Operations workspace</small></div></div>;
 }
 
 export function AuthFrame({ title, description, children }) {
@@ -41,4 +44,10 @@ export function AuthFrame({ title, description, children }) {
       {children}
     </section>
   </main>;
+}
+
+export function WorkspaceLoader({ overlay = false, label = "Loading workspace" }) {
+  return <div className={overlay ? styles.loadingOverlay : styles.loading} role="status">
+    <div className={styles.loadingCard}><img src="/assets/images/logos/decors-ways.webp" alt="" width="64" height="64" /><span>{label}</span></div>
+  </div>;
 }

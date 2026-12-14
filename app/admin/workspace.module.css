@@ -378,3 +378,28 @@
   to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) { .shell .saveToast { animation: none; } }
+
+.brand img { border-radius: 50%; object-fit: cover; flex: none; }
+.loadingOverlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #12203579; }
+.loadingCard { display: grid; justify-items: center; gap: 12px; border-radius: 16px; padding: 24px; background: var(--panel, white); color: var(--ink); box-shadow: 0 12px 45px #0003; }
+.loadingCard img { object-fit: cover; border-radius: 50%; animation: logoLoad 1.2s ease-in-out infinite alternate; }
+@keyframes logoLoad { from { filter: grayscale(1); opacity: .65; } to { filter: grayscale(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .loadingCard img { animation: none; } }
+.signinOptions, .signinOptions label, .delivery { display: flex; align-items: center; gap: 8px; }
+.signinOptions { justify-content: space-between; flex-wrap: wrap; }
+.signinOptions label { display: inline-flex; }
+.signinOptions input[type="checkbox"] { width: 16px; min-height: 16px; height: 16px; accent-color: var(--accent); }
+.shell button.danger { color: #ac2944; border-color: #e5a4b3; }
+.shell button.danger:hover { background: #fff1f4; }
+.shell[data-theme="dark"] button.danger { color: #ffb3c1; background: #381f2a; }
+.delivery[data-status="Sent"] { color: var(--ink); font-weight: 700; }
+.delivery[data-status="Failed"], .delivery[data-status="Unconfirmed"] { font-weight: 700; }
+@media (min-width: 761px) {
+  .shell[data-collapsed="true"] { grid-template-columns: 74px minmax(0, 1fr); }
+  .shell[data-collapsed="true"] .sidebar { padding-inline: 11px; }
+  .shell[data-collapsed="true"] .sideHeader, .shell[data-collapsed="true"] .account { flex-direction: column; }
+  .shell[data-collapsed="true"] .navLabel, .shell[data-collapsed="true"] .brand > div,
+  .shell[data-collapsed="true"] .sidebar nav a svg:last-child, .shell[data-collapsed="true"] .sidebar .count { display: none; }
+  .shell[data-collapsed="true"] .sidebar nav :is(button, a) { justify-content: center; padding-inline: 0; }
+}
+@media (max-width: 760px) { .sidebar .collapseSidebar { display: none; } }

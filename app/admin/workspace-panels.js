@@ -47,6 +47,51 @@ export function WorkspaceInbox({ onNavigate }) {
   const details = useRef(null);
   const unread = rows.filter((entry) => !entry.read).length;
 
+  const [sound, setSound] = useState(false);
+  const audio = useRef(null);
+  const previous = useRef(null);
+  useEffect(() => {
+    if (!sound) return;
+    function unlock() {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (!Audio) return;
+      audio.current ||= new Audio();
+      void audio.current.resume().catch(() => {});
+    }
+    window.addEventListener("pointerdown", unlock, { once: true });
+    return () => window.removeEventListener("pointerdown", unlock);
+  }, [sound]);
+  useEffect(() => { setSound(localStorage.getItem("decors-inbox-sound") === "on"); return () => { audio.current?.close(); }; }, []);
+  const playSound = useCallback(() => {
+    const context = audio.current;
+    if (!context || context.state !== "running") return;
+    const tone = context.createOscillator();
+    const gain = context.createGain();
+    tone.frequency.value = 660;
+    gain.gain.setValueAtTime(0.06, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.22);
+    tone.connect(gain).connect(context.destination);
+    tone.start();
+    tone.stop(context.currentTime + 0.23);
+  }, []);
+  useEffect(() => {
+    if (loading || error) return;
+    const fresh = new Set(rows.map((item) => item.id));
+    if (sound && previous.current && rows.some((item) => !item.read && !previous.current.has(item.id))) playSound();
+    previous.current = fresh;
+  }, [rows, loading, error, sound, playSound]);
+  async function toggleSound() {
+    if (!sound) {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (!Audio) return;
+      audio.current ||= new Audio();
+      await audio.current.resume();
+      playSound();
+    }
+    localStorage.setItem("decors-inbox-sound", sound ? "off" : "on");
+    setSound(!sound);
+  }
+
   async function mark(target) {
     setSaving(true);
     setWriteError("");
@@ -70,7 +115,7 @@ export function WorkspaceInbox({ onNavigate }) {
       {unread > 0 && <span className={styles.badge}>{unread}</span>}
     </summary>
     <section className={styles.inboxPanel} aria-label="Notification inbox">
-      <div className={styles.inboxHeading}><h2>Notifications</h2><button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
+      <div className={styles.inboxHeading}><h2>Notifications</h2><button type="button" aria-pressed={sound} onClick={() => void toggleSound().catch(() => setWriteError("Sound could not be enabled."))}>{sound ? "Sound on" : "Sound off"}</button><button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
       <div className={styles.segment}>
         <button aria-pressed={!important} onClick={() => setImportant(false)}>All activity</button>
         <button aria-pressed={important} onClick={() => setImportant(true)}>Important</button>

@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
-import { Brand, Icon } from "./workspace-ui";
+import { Brand, Icon, WorkspaceLoader } from "./workspace-ui";
 import { WorkspaceInbox, Conversation, TaskWindow } from "./workspace-panels";
+import { departments, designations } from "../operations/employee.mjs";
 import AttendanceMap from "./attendance-map";
 import styles from "./workspace.module.css";
 
@@ -70,6 +71,8 @@ export default function Workspace() {
   const [projectId, setProjectId] = useState("");
   const [taskSearch, setTaskSearch] = useState("");
   const [navOpen, setNavOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => setCollapsed(localStorage.getItem("decors-sidebar") === "collapsed"), []);
   const [thread, setThread] = useState("team");
   const [openedTask, setOpenedTask] = useState("");
   const [editTask, setEditTask] = useState(false);
@@ -144,15 +147,16 @@ export default function Workspace() {
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement("a");
         link.href = url;
-        link.download = input.action === "payslip" ? "payslip-" + input.id.slice(0, 7) + ".pdf" : input.filename;
+        link.download = input.action === "payslip" ? "salary-invoice-" + input.id.slice(0, 7) + ".pdf" : input.filename;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } else if (input.action !== "message") {
         await load();
-        setNotice("Saved.");
+        setNotice(input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
       }
       return true;
     } catch (failure) {
+      if (input.action === "emailPayslip") await load().catch(() => {});
       setError(failure.message);
       return false;
     } finally {
@@ -165,15 +169,16 @@ export default function Workspace() {
     await signOut({ callbackUrl: "/admin/auth/signin/" });
   }
 
-  if (!data) return <main className={styles.loading}><Panel title="Decors Digital">
+  if (!data && !error) return <WorkspaceLoader />;
+  if (!data) return <main className={styles.loading}><Panel title="Decors Ways">
     <p role={error ? "alert" : "status"}>{error || "Loading your workspace…"}</p>
     {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
   </Panel></main>;
 
-  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, bankProfiles = [] } = data;
+  const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, ownBankDetails, bankProfiles = [] } = data;
   const banking = new Map(bankProfiles.map((item) => [item._id, item]));
   const selectedBank = banking.get(payrollEmployee);
-  const ownBank = banking.get(me.id);
+  const pendingDetails = access.accounts ? people.flatMap((person) => ["profile", "bank"].filter((section) => person.detailReview?.[section]?.status === "Pending").map((section) => ({ person, section, review: person.detailReview[section] }))) : [];
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || "Team member";
@@ -206,13 +211,13 @@ export default function Workspace() {
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
   const tabs = ["Overview", "Attendance", "Requests", "Projects", "Time", "Payroll", "Messages", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
-  return <div className={styles.shell} data-theme={theme}>
+  return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed}>
     <aside className={styles.sidebar}>
-      <div className={styles.sideHeader}><Brand /><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
-      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} />{name === "Profile" ? "My settings" : name}{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
-        {access.finance && <a href="https://decorsdigital.com/admin/expenses/"><Icon name="Finance" />Finance tracker<Icon name="Arrow" /></a>}
+      <div className={styles.sideHeader}><Brand /><button className={styles.collapseSidebar} type="button" aria-controls="workspace-nav" aria-expanded={!collapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => { setCollapsed(!collapsed); localStorage.setItem("decors-sidebar", collapsed ? "expanded" : "collapsed"); }}><Icon name="Sidebar" /></button><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
+      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} title={name === "Profile" ? "My settings" : name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} /><span className={styles.navLabel}>{name === "Profile" ? "My settings" : name}</span>{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
+        {access.finance && <a href="/admin/expenses/" aria-label="Finance tracker" title="Finance tracker"><Icon name="Finance" /><span className={styles.navLabel}>Finance tracker</span><Icon name="Arrow" /></a>}
       </nav>
-      <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
+      <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div className={styles.navLabel}><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
       <header className={styles.header}>
@@ -224,6 +229,7 @@ export default function Workspace() {
           <WorkspaceInbox onNavigate={openNotification} />
         </div>
       </header>
+      {busy && <WorkspaceLoader overlay />}
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {notice && <div className={styles.saveToast} role="status"><span aria-hidden="true">✓</span>{notice}</div>}
       <fieldset disabled={busy} className={styles.body}>
@@ -268,11 +274,11 @@ export default function Workspace() {
                 <Field name="checkIn" label="Check-in (Dhaka time)" type="time" step="1" defaultValue={attendanceTime.format(new Date(entry.checkIn))} />
                 <Field name="checkOut" label="Check-out (optional)" type="time" step="1" required={false} defaultValue={entry.checkOut ? attendanceTime.format(new Date(entry.checkOut)) : ""} />
               </Form>
-              <button type="button" className={styles.secondary} onClick={() => {
+              <button type="button" className={styles.danger} onClick={() => {
                 if (window.confirm("Delete the attendance record for " + personName(entry.user) + " on " + entry.day + "?")) {
                   submit({ action: "deleteAttendance", user: entry.user, day: entry.day, version: entry.updatedAt || entry.createdAt || "" });
                 }
-              }}>Delete record</button>
+              }}><Icon name="Delete" />Delete record</button>
             </Expandable>}
           </>} /></Panel>
         </>}
@@ -431,26 +437,26 @@ export default function Workspace() {
           <Panel title="Payslips"><Rows items={payroll} empty="No payslips available." render={(item) => {
             const next = { Draft: "Review", Review: "Approved", Approved: "Paid" }[item.status];
             const available = ["Approved", "Paid"].includes(item.status);
-            const hasPdf = !item.invoiceDeletedAt && Boolean(item.invoiceNumber || item.delivery === "Sent");
+            const hasPdf = !item.invoiceDeletedAt && Boolean(item.generatedAt || item.invoiceNumber || item.delivery === "Sent");
             const bank = item.invoiceBank || (access.payroll ? banking.get(item.user) : null);
             return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
               <p>Net pay {bdt.format(item.net / 100)}</p>
               {bank && <p>{bank.bankName} · account ending {bank.lastFour}</p>}
               {available && access.payroll && !hasPdf && !bank && <p>Banking details required before generating the invoice.</p>}
               {item.invoiceNumber && <p>Invoice {item.invoiceNumber}{item.invoiceDeletedAt ? " · PDF deleted" : ""}</p>}
-              {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
+              {available && <p className={styles.delivery} data-status={item.delivery || "Not sent"}><Icon name="Mail" />{item.delivery === "Sent" ? "Email sent" + (item.sentAt ? " · " + new Date(item.sentAt).toLocaleString("en-BD", { timeZone: "Asia/Dhaka" }) : "") : item.delivery === "Unconfirmed" ? "Delivery unconfirmed" : item.delivery === "Failed" ? "Email failed" : item.delivery === "Sending" ? "Sending email" : "Email not sent"}</p>}
               <div className={styles.actions}>
                 {available && access.payroll && item.delivery !== "Sending" && bank &&
-                  <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{hasPdf ? "Regenerate PDF" : "Generate payslip invoice"}</button>}
+                  <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{hasPdf ? "Regenerate PDF" : "Generate salary invoice"}</button>}
                 {available && hasPdf && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
                 {available && hasPdf && access.payroll && item.delivery !== "Sending" &&
-                  <button onClick={() => {
-                    if (window.confirm("Delete the saved payslip PDF? The payroll record and email history will be kept.")) {
+                  <button className={styles.danger} onClick={() => {
+                    if (window.confirm("Delete the saved salary invoice PDF? The payroll record and email history will be kept.")) {
                       void submit({ action: "deletePayslip", id: item._id, revision: item.invoiceRevision ?? null });
                     }
-                  }}>Delete PDF</button>}
-                {available && hasPdf && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) &&
-                  <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
+                  }}><Icon name="Delete" />Delete PDF</button>}
+                {available && hasPdf && access.people && !["Sent", "Sending", "Unconfirmed"].includes(item.delivery) &&
+                  <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email salary invoice</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}
               </div>
               {next === "Paid" && access.pay && <Form action="payrollStatus" label="Mark paid" submit={(values) => submit({ ...values, id: item._id, status: next })}><Field name="reference" label="Payment reference" /></Form>}
@@ -474,6 +480,14 @@ export default function Workspace() {
           </nav>
           <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} />
         </section>}
+        {tab === "People" && access.accounts && <Panel title="Employee detail change requests">
+          <Rows items={pendingDetails.map((item) => ({ ...item, _id: item.person._id + ":" + item.section }))} empty="No change requests awaiting review." render={({ person, section, review }) => <>
+            <strong>{person.name} · {section === "bank" ? "Banking details" : "Profile details"}</strong>
+            <p>{review.reason}</p>
+            <div className={styles.actions}>{["Approved", "Declined"].map((decision) => <button key={decision} className={decision === "Declined" ? styles.danger : styles.primary}
+              onClick={() => submit({ action: "decideDetailsReview", id: person._id, section, decision, requestedAt: review.requestedAt })}>{decision === "Approved" ? "Approve one edit" : "Decline request"}</button>)}</div>
+          </>} />
+        </Panel>}
         {tab === "People" && <>
           {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
             <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
@@ -492,7 +506,7 @@ export default function Workspace() {
             </Form>
           </>} /></Panel>
           <Panel title="Employee directory"><Rows items={people.filter((person) => person.registrationStatus !== "pending")} empty="No employee accounts yet." render={(person) => <>
-            <div className={styles.row}><strong>{person.name}</strong><span className={styles.status}>{roleNames[person.workspaceRole]}</span></div>
+            <div className={styles.row}><strong>{person.name}{person.employeeId && " · " + person.employeeId}</strong><span className={styles.status}>{roleNames[person.workspaceRole]}</span></div>
             <p>{person.designation} · {person.department} · {person.email} · {person.joined}</p>
             {person.registrationStatus === "declined" && <p>Registration declined</p>}
             {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
@@ -505,23 +519,38 @@ export default function Workspace() {
             </div>}
           </>} /></Panel>
         </>}
-        {tab === "Profile" && <><Panel title="My profile">
-          <dl className={styles.profileDetails}><div><dt>Name</dt><dd>{me.name}</dd></div><div><dt>Work email</dt><dd>{me.email}</dd></div><div><dt>Job title</dt><dd>{me.designation}</dd></div><div><dt>Department</dt><dd>{me.department}</dd></div><div><dt>Joining date</dt><dd>{me.joined}</dd></div></dl>
-          <Form action="updateProfile" submit={async (values) => { await submit(values); return false; }} label="Save contact details">
-            <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />
-            <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
-            <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
-          </Form>
-        </Panel>
+        {tab === "Profile" && <>
+          <Panel title="My profile">
+            <dl className={styles.profileDetails}>
+              {[["Employee ID", me.employeeId], ["Name", me.name], ["Work email", me.email], ["Employee role", me.designation], ["Department", me.department], ["Joining date", me.joined], ["Contact number", me.phone], ["Address", me.address], ["Emergency contact", me.emergencyContact]].map(([label, value]) =>
+                <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
+            </dl>
+            <DetailsReview section="profile" review={me.detailReview?.profile} submit={submit}>
+              <Form action="updateProfile" submit={submit} label="Save profile details">
+                <Field name="name" label="Full name" maxLength={120} defaultValue={me.name} />
+                <Field name="designation" label="Employee role" options={[...new Set([...designations, me.designation].filter(Boolean))]} defaultValue={me.designation} />
+                <Field name="department" label="Department" options={[...new Set([...departments, me.department].filter(Boolean))]} defaultValue={me.department} />
+                <Field name="joined" label="Joining date" type="date" defaultValue={me.joined} />
+                <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />
+                <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
+                <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
+              </Form>
+            </DetailsReview>
+          </Panel>
           <Panel title="Payroll banking details">
-            <p>{ownBank ? ownBank.bankName + " · account ending " + ownBank.lastFour + ". Enter complete details to replace this account." : "Add the bank account you use to receive payroll."}</p>
-            <Form action="saveBankDetails" submit={submit} label="Save banking details">
-              <Field name="holder" label="Account holder name" maxLength={100} />
-              <Field name="bankName" label="Bank name" maxLength={100} defaultValue={ownBank?.bankName} />
-              <Field name="branch" label="Bank branch" maxLength={100} />
-              <Field name="accountNumber" label="Account number" inputMode="numeric" autoComplete="off" maxLength={40} />
-              <Field name="routing" label="Routing number (optional)" required={false} inputMode="numeric" autoComplete="off" maxLength={9} />
-            </Form>
+            {ownBankDetails && <dl className={styles.profileDetails}>
+              {[["Account holder", ownBankDetails.holder], ["Bank", ownBankDetails.bankName], ["Branch", ownBankDetails.branch], ["Account number", ownBankDetails.account], ["Routing number", ownBankDetails.routing]].map(([label, value]) =>
+                <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
+            </dl>}
+            <DetailsReview section="bank" review={me.detailReview?.bank} submit={submit} firstSave={!ownBankDetails}>
+              <Form action="saveBankDetails" submit={submit} label="Save banking details">
+                <Field name="holder" label="Account holder name" maxLength={100} defaultValue={ownBankDetails?.holder} />
+                <Field name="bankName" label="Bank name" maxLength={100} defaultValue={ownBankDetails?.bankName} />
+                <Field name="branch" label="Bank branch" maxLength={100} defaultValue={ownBankDetails?.branch} />
+                <Field name="accountNumber" label="Account number" inputMode="numeric" autoComplete="off" maxLength={40} defaultValue={ownBankDetails?.account} />
+                <Field name="routing" label="Routing number (optional)" required={false} inputMode="numeric" autoComplete="off" maxLength={9} defaultValue={ownBankDetails?.routing} />
+              </Form>
+            </DetailsReview>
           </Panel>
         </>}
         {tab === "Settings" && <><Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
@@ -567,6 +596,19 @@ function TaskForm({ project, projectMembers, task, submit }) {
     <Field name="deadline" label="Due date" type="date" defaultValue={task?.deadline} />
     <Field name="estimate" label="Estimated hours" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
   </Form>;
+}
+
+function DetailsReview({ section, review, submit, firstSave = false, children }) {
+  if (firstSave || review?.status === "Approved") return <>{!firstSave && <p>Approved for one update.</p>}{children}</>;
+  if (review?.status === "Pending") return <p role="status">Your request is awaiting administrator review.</p>;
+  return <>
+    {review?.status === "Declined" && <p>Your last request was declined.</p>}
+    <Expandable title="Request approval to edit">
+      <Form action="requestDetailsReview" submit={(values) => submit({ ...values, section })} label="Request review">
+        <Field name="reason" label="Reason for the change" maxLength={300} />
+      </Form>
+    </Expandable>
+  </>;
 }
 
 function OfficeNetworkSettings({ policy, submit }) {

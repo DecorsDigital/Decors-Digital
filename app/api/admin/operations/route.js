@@ -1,3 +1,5 @@
+import { departments, designations } from "../../../operations/employee.mjs";
+import { employeeId } from "../../../operations/employee-id.mjs";
 import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
@@ -128,9 +130,9 @@ async function snapshot(actor, request) {
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
     recent(ops.tasks, { project: { $in: projects.map((p) => p._id) } }, 500),
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
-      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
+      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, employeeId: 1, detailReview: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
-    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0, privateInvoicePdf: 0 } }),
+    recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0, privateInvoicePdf: 0, invoiceBankSnapshot: 0 } }),
     recent(ops.messages, { participants: id }, 150, { projection: { sender: 1, senderName: 1, participants: 1 } }),
     ops.settings.findOne({ _id: "attendance" }),
     recent(ops.time_entries, access.accounts ? {} : { user: id }, 500),
@@ -147,9 +149,12 @@ async function snapshot(actor, request) {
   const bankProfiles = await ops.bank_details.find({ _id: { $in: bankIds } }, {
     projection: { bankName: 1, lastFour: 1, updatedAt: 1 },
   }).toArray();
+  const ownBankRecord = await ops.bank_details.findOne({ _id: id });
+  const ownBankDetails = ownBankRecord?.privateDetails
+    ? JSON.parse(unseal(ownBankRecord.privateDetails, "bank:" + id).toString("utf8")) : null;
   const currentIp = requestIp(request);
-  return { me: { id, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
-    attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles,
+  return { me: { id, employeeId: actor.profile.workspaceAccount ? employeeId(actor.profile) : undefined, detailReview: actor.profile.detailReview, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
+    attendance, requests, clients, projects, tasks, people: people.map((person) => access.people ? { ...person, employeeId: employeeId(person) } : person), payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles, ownBankDetails,
     officeNetwork: { enabled: Boolean(officePolicy?.enabled), allowed: canClock(officePolicy, currentIp), ...(access.accounts
       ? { ips: officePolicy?.ips || [], currentIp } : {}) } };
 }
@@ -171,7 +176,7 @@ async function mutate(request, actor) {
   const key = () => field(input.id);
   const activeUser = async (user) => {
     const found = await users.findOne({ _id: field(user), workspaceAccount: true, isActive: true },
-      { projection: { name: 1, email: 1, emailVerifiedAt: 1, designation: 1 } });
+      { projection: { name: 1, email: 1, emailVerifiedAt: 1, designation: 1, joined: 1, employeeId: 1 } });
     check(found, "Choose an active employee.", 400);
     return found;
   };
@@ -214,6 +219,23 @@ async function mutate(request, actor) {
     : payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll);
 
   switch (input.action) {
+    case "requestDetailsReview": {
+      check(actor.profile.workspaceAccount);
+      check(["profile", "bank"].includes(input.section), "Choose a section.", 400);
+      const path = "detailReview." + input.section;
+      await update(users, { _id: id, workspaceAccount: true, isActive: true, [path + ".status"]: { $nin: ["Pending", "Approved"] } },
+        { [path]: { status: "Pending", reason: field(input.reason, 300), requestedAt: now } });
+      break;
+    }
+    case "decideDetailsReview": {
+      check(access.accounts);
+      check(["profile", "bank"].includes(input.section) && ["Approved", "Declined"].includes(input.decision), "Choose a valid review decision.", 400);
+      const path = "detailReview." + input.section;
+      await update(users, { _id: key(), workspaceAccount: true, isActive: true, [path + ".status"]: "Pending",
+        [path + ".requestedAt"]: new Date(input.requestedAt) },
+        { [path + ".status"]: input.decision, [path + ".reviewedAt"]: now, [path + ".reviewedBy"]: id });
+      break;
+    }
     case "saveBankDetails": {
       check(actor.profile.workspaceAccount === true && actor.profile.isActive === true);
       const account = field(input.accountNumber, 40).replace(/[ -]/g, "");
@@ -222,9 +244,22 @@ async function mutate(request, actor) {
       const details = { account, bankName, holder: field(input.holder, 100), branch: field(input.branch, 100),
         routing: typeof input.routing === "string" && input.routing.trim() ? field(input.routing, 20) : "" };
       check(!details.routing || /^\d{9}$/.test(details.routing), "Enter a 9-digit routing number or leave it blank.", 400);
-      await ops.bank_details.updateOne({ _id: id }, { $set: {
-        bankName, lastFour: account.slice(-4), privateDetails: seal(JSON.stringify(details), "bank:" + id), updatedAt: now,
-      } }, { upsert: true });
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const current = await ops.bank_details.findOne({ _id: id }, { session });
+          if (current) {
+            const approval = await users.updateOne({ _id: id, isActive: true, "detailReview.bank.status": "Approved" },
+              { $unset: { "detailReview.bank": "" } }, { session });
+            check(approval.matchedCount, "Request administrator approval before updating banking details.");
+          }
+          await ops.bank_details.updateOne({ _id: id }, { $set: {
+            bankName, lastFour: account.slice(-4), privateDetails: seal(JSON.stringify(details), "bank:" + id), updatedAt: now,
+          } }, { upsert: true, session });
+        });
+      } finally {
+        await session.endSession();
+      }
       break;
     }
     case "officeNetwork": {
@@ -273,9 +308,16 @@ async function mutate(request, actor) {
       check(typeof input.phone === "string" && input.phone.trim() && input.phone.length <= 40, "Enter a valid phone number.", 400);
       check(["address", "emergencyContact"].every((key) => typeof input[key] === "string" && input[key].length <= 300),
         "Keep optional profile fields within 300 characters.", 400);
-      await update(users, { _id: id, workspaceAccount: true, isActive: true }, {
-        phone: input.phone.trim(), address: input.address.trim(), emergencyContact: input.emergencyContact.trim(),
-      });
+      {
+        const department = field(input.department, 120);
+        const designation = field(input.designation, 120);
+        check(departments.includes(department) || department === actor.profile.department, "Select a department.", 400);
+        check(designations.includes(designation) || designation === actor.profile.designation, "Select an employee role.", 400);
+        const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, "detailReview.profile.status": "Approved" },
+          { $set: { name: field(input.name, 120), department, designation, joined: date(input.joined), employeeId: employeeId(actor.profile), phone: input.phone.trim(), address: input.address.trim(), emergencyContact: input.emergencyContact.trim(), updatedAt: now, updatedBy: id },
+            $unset: { "detailReview.profile": "" } });
+        check(saved.matchedCount, "Request administrator approval before updating profile details.");
+      }
       break;
     case "setAccountActive":
       check(access.accounts);
@@ -536,20 +578,20 @@ async function mutate(request, actor) {
       let changes;
       if (input.action === "deletePayslip") {
         check(input.revision === revision, "This PDF changed. Reload payroll before deleting it.", 409);
-        check((payroll.invoiceNumber || payroll.delivery === "Sent") && !payroll.invoiceDeletedAt, "There is no saved PDF to delete.", 409);
+        check((payroll.generatedAt || payroll.invoiceNumber || payroll.delivery === "Sent") && !payroll.invoiceDeletedAt, "There is no saved PDF to delete.", 409);
         changes = {
           $set: { invoiceDeletedAt: now, invoiceDeletedBy: id, invoiceRevision: randomUUID() },
-          $unset: { privateInvoicePdf: "", invoicePdf: "", invoiceBank: "" },
+          $unset: { privateInvoicePdf: "", invoicePdf: "", invoiceBank: "", invoiceBankSnapshot: "" },
         };
       } else {
-        const invoiceNumber = payroll.invoiceNumber || "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
+        const invoiceNumber = payroll.invoiceNumber || "";
         const banking = await ops.bank_details.findOne({ _id: payroll.user });
         check(banking?.privateDetails, "This employee needs to save their banking details before you can generate their invoice.", 409);
         const bank = JSON.parse(unseal(banking.privateDetails, "bank:" + payroll.user).toString("utf8"));
-        const privateInvoicePdf = seal(payslip({ ...payroll, invoiceNumber, bank, generatedAt: now }), "invoice:" + payroll._id);
+        const privateInvoicePdf = seal(payslip({ ...payroll, invoiceNumber, bank, generatedAt: payroll.sentAt || now }), "invoice:" + payroll._id);
         const invoiceBank = { bankName: bank.bankName, lastFour: bank.account.slice(-4) };
         changes = {
-          $set: { invoiceNumber, privateInvoicePdf, invoiceBank, invoiceTemplate: PAYSLIP_TEMPLATE, invoiceRevision: randomUUID(), generatedAt: now, generatedBy: id },
+          $set: { invoiceNumber, privateInvoicePdf, invoiceBank, invoiceBankSnapshot: seal(JSON.stringify(bank), "invoice-bank:" + payroll._id), invoiceTemplate: PAYSLIP_TEMPLATE, invoiceRevision: randomUUID(), generatedAt: now, generatedBy: id },
           $unset: { invoiceDeletedAt: "", invoiceDeletedBy: "", invoicePdf: "" },
         };
       }
@@ -560,36 +602,47 @@ async function mutate(request, actor) {
     case "payslip": {
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] },
         ...(access.payroll ? {} : { user: id }) });
-      check(!payroll?.invoiceDeletedAt && (payroll?.invoiceNumber || payroll?.delivery === "Sent"), "Generate the payslip invoice first.", 409);
+      check(!payroll?.invoiceDeletedAt && (payroll?.generatedAt || payroll?.invoiceNumber || payroll?.delivery === "Sent"), "Generate the payslip invoice first.", 409);
       return new Response(invoiceBytes(payroll), { headers: {
         "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
-        "Content-Disposition": 'attachment; filename="payslip-' + payroll.period + '.pdf"',
+        "Content-Disposition": 'attachment; filename="salary-invoice-' + payroll.period + '.pdf"',
       } });
     }
     case "emailPayslip": {
       check(access.people);
       check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Payroll email is not configured.", 503);
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
-      check(payroll?.invoiceNumber && !payroll.invoiceDeletedAt, "Generate the payslip invoice first.", 409);
+      check((payroll?.generatedAt || payroll?.invoiceNumber) && !payroll.invoiceDeletedAt, "Generate the payslip invoice first.", 409);
       const employee = await activeUser(payroll.user);
       check(employee.emailVerifiedAt, "Verify the employee work email first.", 400);
       const claimed = await ops.payroll.updateOne(
-        { _id: payroll._id, invoiceRevision: payroll.invoiceRevision ?? null, invoiceDeletedAt: { $exists: false }, delivery: { $nin: ["Sending", "Sent"] } },
+        { _id: payroll._id, invoiceRevision: payroll.invoiceRevision ?? null, invoiceDeletedAt: { $exists: false }, delivery: { $nin: ["Sending", "Sent", "Unconfirmed"] } },
         { $set: { delivery: "Sending", deliveryAttemptAt: now, deliveryBy: id }, $inc: { deliveryAttempts: 1 } },
       );
       check(claimed.matchedCount, "This payslip was already submitted for delivery.", 409);
+      const employeeNumber = employeeId(employee);
+      const invoiceNumber = today.replaceAll("-", "") + "-" + employeeNumber;
+      let privateInvoicePdf;
       try {
-        await sendWorkspaceMail({ to: employee.email,
-          subject: "Decors Digital payslip, " + payroll.period, text: "Your approved payslip is attached.",
-          attachments: [{ filename: "payslip-" + payroll.period + ".pdf", content: invoiceBytes(payroll) }],
+        const bank = payroll.invoiceBankSnapshot
+          ? JSON.parse(unseal(payroll.invoiceBankSnapshot, "invoice-bank:" + payroll._id).toString("utf8"))
+          : JSON.parse(unseal((await ops.bank_details.findOne({ _id: payroll.user })).privateDetails, "bank:" + payroll.user).toString("utf8"));
+        const pdf = payslip({ ...payroll, bank, employeeId: employeeNumber, invoiceNumber, generatedAt: now });
+        privateInvoicePdf = seal(pdf, "invoice:" + payroll._id);
+        const delivery = await sendWorkspaceMail({ to: employee.email,
+          subject: "Decors Ways salary invoice | " + payroll.period,
+          text: "Hello,\n\nYour salary invoice for " + payroll.period + " is attached.\n\nInvoice number: " + invoiceNumber +
+            "\nEmployee ID: " + employeeNumber + "\n\nFor questions about this invoice, contact your payroll administrator.\n\nDecors Ways",
+          attachments: [{ filename: "salary-invoice-" + invoiceNumber + ".pdf", content: pdf }],
         });
+        if (!delivery.accepted?.length) throw Object.assign(new Error("Recipient not accepted"), { code: "EENVELOPE" });
       } catch (error) {
-        if (["EAUTH", "EENVELOPE"].includes(error.code)) {
-          await ops.payroll.updateOne({ _id: payroll._id }, { $set: { delivery: "Failed" } });
-        }
+        const delivery = ["EAUTH", "EENVELOPE"].includes(error.code) || !privateInvoicePdf ? "Failed" : "Unconfirmed";
+        await ops.payroll.updateOne({ _id: payroll._id, delivery: "Sending" }, { $set: { delivery } });
         throw new RequestError("Email delivery could not be confirmed. Review the delivery status before retrying.", 502);
       }
-      await ops.payroll.updateOne({ _id: payroll._id }, { $set: { delivery: "Sent", sentAt: new Date() } });
+      await ops.payroll.updateOne({ _id: payroll._id, delivery: "Sending" },
+        { $set: { delivery: "Sent", sentAt: now, invoiceNumber, privateInvoicePdf, invoiceRevision: randomUUID() }, $unset: { invoicePdf: "" } });
       break;
     }
     case "downloadAttachment": {

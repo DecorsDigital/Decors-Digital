@@ -1,9 +1,11 @@
+import { departments, designations } from "../../../operations/employee.mjs";
+import { employeeId } from "../../../operations/employee-id.mjs";
 import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
 import clientPromise from "../../../utils/mongodb";
 
 import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
-import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+import { employeeConfirmationMail, sendWorkspaceMail } from "../../../operations/mail";
 
 const reply = (message, status) => Response.json({ message }, { status });
 const submitted = "Check your inbox and Spam for a confirmation link. If you already have a workspace account, sign in with your existing credentials. If you previously registered, you can request another link to recover your pending signup.";
@@ -27,6 +29,7 @@ export async function POST(request) {
     if (!value || value.length > limit) return reply("Complete all required fields.", 400);
     profile[key] = value;
   }
+  if (!departments.includes(profile.department) || !designations.includes(profile.designation)) return reply("Select a department and employee role.", 400);
   const email = profile.email.toLowerCase();
   if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) return reply("Enter a valid work email.", 400);
   const date = new Date(profile.joined + "T00:00:00.000Z");
@@ -87,17 +90,14 @@ export async function POST(request) {
       if (!updated.matchedCount) return reply(submitted, 202);
     } else {
       await users.insertOne({
-        ...profile, _id: "ops:" + email, username: email, email,
+        ...profile, _id: "ops:" + email, employeeId: employeeId({ ...profile, _id: "ops:" + email }), username: email, email,
         password: await bcrypt.hash(data.password, 12),
         workspaceAccount: true, role: "user", workspaceRole: "employee",
         isActive: false, registrationStatus: "pending", createdAt: now, confirmationRequestedAt: now, ...verification,
       });
     }
     try {
-      const delivery = await sendWorkspaceMail({ to: email, subject: "Confirm your Decors Digital work email",
-        text: (recovery ? "Open the link and set a new password to confirm your email." : "Open the link and select Confirm email.") +
-          " It expires in 24 hours. If you did not request this email, you can ignore it.\n\n" +
-          workspaceOrigin() + "/admin/auth/employee-confirm/#" + (recovery ? "recover/" : "") + token });
+      const delivery = await sendWorkspaceMail({ to: email, ...employeeConfirmationMail(token, recovery) });
       if (!delivery.accepted?.length) throw Object.assign(new Error("Email not accepted"), { code: "NOT_ACCEPTED" });
       console.info("Employee confirmation accepted by mail provider");
     } catch (error) {

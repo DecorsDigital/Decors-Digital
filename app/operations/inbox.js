@@ -13,10 +13,33 @@ export async function workspaceInbox(actor, ops) {
     recent(ops.requests, { user: actor.id, status: { $in: ["Approved", "Rejected"] } }, "updatedAt"),
     ops.inbox.findOne({ _id: actor.id }),
   ]);
+  const detailFilter = actor.access.accounts
+    ? { $or: ["profile", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
+    : { _id: actor.id };
+  const [detailAccounts, salaryEmails] = await Promise.all([
+    actor.users.find({ workspaceAccount: true, isActive: true, ...detailFilter },
+      { projection: { name: 1, detailReview: 1 } }).limit(100).toArray(),
+    recent(ops.payroll, { user: actor.id, delivery: "Sent" }, "sentAt"),
+  ]);
+  const detailEvents = detailAccounts.flatMap((person) => ["profile", "bank"].flatMap((section) => {
+    const review = person.detailReview?.[section];
+    const date = actor.access.accounts ? review?.requestedAt : review?.reviewedAt;
+    if (!date || date < since || (actor.access.accounts && review.status !== "Pending")) return [];
+    const label = section === "bank" ? "Banking details" : "Profile details";
+    return [
+    ...detailEvents,
+    ...salaryEmails.map((item) => ({ id: "salary-email:" + item._id, date: item.sentAt, title: "Salary invoice emailed",
+      detail: item.period, tab: "Payroll", important: true })),{ id: "details:" + person._id + ":" + section + ":" + +date, date,
+      title: actor.access.accounts ? person.name + " requested a change" : label + " change " + review.status.toLowerCase(),
+      detail: label, tab: actor.access.accounts ? "People" : "Profile", important: true }];
+  }));
   const names = new Map((await actor.users.find({ _id: { $in: [...new Set([...attendance, ...requests, ...time].map((entry) => entry.user))] } },
     { projection: { name: 1 } }).toArray()).map((person) => [person._id, person.name]));
   const name = (id) => names.get(id) || "Team member";
   return [
+    ...detailEvents,
+    ...salaryEmails.map((item) => ({ id: "salary-email:" + item._id, date: item.sentAt, title: "Salary invoice emailed",
+      detail: item.period, tab: "Payroll", important: true })),
     ...registrations.map((i) => ({ id: "reg:" + i._id + (i.emailVerifiedAt ? ":verified" : ""), date: i.emailVerifiedAt || i.createdAt, title: i.name + " registered",
       detail: i.emailVerifiedAt ? "Email verified · ready for review" : "Awaiting email confirmation", tab: "People", important: true })),
     ...attendance.map((i) => ({ id: "in:" + i._id, date: i.checkIn, title: name(i.user) + " checked in",

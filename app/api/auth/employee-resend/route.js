@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import clientPromise from "../../../utils/mongodb";
-import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+import { employeeConfirmationMail, sendWorkspaceMail } from "../../../operations/mail";
 
 const reply = (message, status) => Response.json({ message }, { status });
 const accepted = "If an unconfirmed employee registration exists for this address, check your inbox for a recovery link. If you already have an active account, sign in.";
@@ -63,11 +63,7 @@ export async function POST(request) {
     }
 
     try {
-      const delivery = await sendWorkspaceMail({
-        to: email, subject: "Confirm your Decors Digital work email",
-        text: "Set a new password and confirm your work email using the link below. The link expires in 24 hours. If you did not request this email, you can ignore it.\n\n" +
-          workspaceOrigin() + "/admin/auth/employee-confirm/#recover/" + token,
-      });
+      const delivery = await sendWorkspaceMail({ to: email, ...employeeConfirmationMail(token, true) });
       if (!delivery.accepted?.length) throw Object.assign(new Error("Recipient was not accepted"), { code: "NOT_ACCEPTED" });
       console.info("Employee confirmation resend accepted by mail provider");
     } catch (error) {
