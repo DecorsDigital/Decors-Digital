@@ -3,7 +3,7 @@ import { canClock, normalizeIp, requestIp } from "../../../operations/office-net
 import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
 import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { minutes } from "../../../operations/activity.mjs";
-import { payslip } from "../../../operations/payslip";
+import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
@@ -485,15 +485,18 @@ async function mutate(request, actor) {
       check(access.payroll);
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
       check(payroll);
-      if (!payroll.invoiceNumber) {
-        const invoiceNumber = "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
+      if (payroll.invoiceTemplate !== PAYSLIP_TEMPLATE) {
+        check(!["Sending", "Sent"].includes(payroll.delivery), "This invoice has already entered email delivery.", 409);
+        const invoiceNumber = payroll.invoiceNumber || "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
         const banking = await ops.bank_details.findOne({ _id: payroll.user });
         check(banking?.privateDetails, "This employee needs to save their banking details before you can generate their invoice.", 409);
         const bank = JSON.parse(unseal(banking.privateDetails, "bank:" + payroll.user).toString("utf8"));
         const privateInvoicePdf = seal(payslip({ ...payroll, invoiceNumber, bank, generatedAt: now }), "invoice:" + payroll._id);
         const invoiceBank = { bankName: bank.bankName, lastFour: bank.account.slice(-4) };
-        await ops.payroll.updateOne({ _id: payroll._id, invoiceNumber: { $exists: false } },
-          { $set: { invoiceNumber, privateInvoicePdf, invoiceBank, generatedAt: now, generatedBy: id } });
+        const updated = await ops.payroll.updateOne({
+          _id: payroll._id, invoiceTemplate: payroll.invoiceTemplate || { $exists: false }, delivery: { $nin: ["Sending", "Sent"] },
+        }, { $set: { invoiceNumber, privateInvoicePdf, invoiceBank, invoiceTemplate: PAYSLIP_TEMPLATE, generatedAt: now, generatedBy: id } });
+        check(updated.matchedCount, "The invoice changed. Reload payroll before trying again.", 409);
       }
       break;
     }
@@ -514,7 +517,7 @@ async function mutate(request, actor) {
       const employee = await activeUser(payroll.user);
       check(employee.emailVerifiedAt, "Verify the employee work email first.", 400);
       const claimed = await ops.payroll.updateOne(
-        { _id: payroll._id, delivery: { $nin: ["Sending", "Sent"] } },
+        { _id: payroll._id, invoiceTemplate: payroll.invoiceTemplate || { $exists: false }, delivery: { $nin: ["Sending", "Sent"] } },
         { $set: { delivery: "Sending", deliveryAttemptAt: now, deliveryBy: id }, $inc: { deliveryAttempts: 1 } },
       );
       check(claimed.matchedCount, "This payslip was already submitted for delivery.", 409);

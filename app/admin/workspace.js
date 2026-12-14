@@ -412,7 +412,8 @@ export default function Workspace() {
               {item.invoiceNumber && <p>Invoice {item.invoiceNumber}</p>}
               {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
               <div className={styles.actions}>
-                {available && access.payroll && !item.invoiceNumber && bank && <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>Generate payslip invoice</button>}
+                {available && access.payroll && bank && item.invoiceTemplate !== "invoice-reference-v2" && !["Sending", "Sent"].includes(item.delivery) &&
+                  <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{item.invoiceNumber ? "Regenerate with new template" : "Generate payslip invoice"}</button>}
                 {available && (item.invoiceNumber || item.delivery === "Sent") && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
                 {available && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) && <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}

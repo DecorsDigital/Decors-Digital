@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { jsPDF } from "jspdf";
 import { invoiceLogo } from "./invoice-logo.mjs";
 
@@ -17,84 +19,113 @@ function date(value) {
   return value ? new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Dhaka" }).format(new Date(value)) : "";
 }
 
+export const PAYSLIP_TEMPLATE = "invoice-reference-v2";
+let fonts;
+
 export function payslip(record) {
-  const doc = new jsPDF();
-  const left = 15;
-  const right = 195;
+  const doc = new jsPDF({ unit: "pt", format: "letter", putOnlyUsedFonts: true });
+  fonts ??= [
+    readFileSync(join(process.cwd(), "app/operations/fonts/Lora-Regular.ttf"), "base64"),
+    readFileSync(join(process.cwd(), "app/operations/fonts/Lora-Bold.ttf"), "base64"),
+  ];
+  for (const [index, style] of ["normal", "bold"].entries()) {
+    const filename = "Lora-" + style + ".ttf";
+    doc.addFileToVFS(filename, fonts[index]);
+    doc.addFont(filename, "Lora", style);
+  }
+
   const cash = (poisha) => (poisha / 100).toLocaleString("en-BD", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const text = (value, x, y, size = 10, bold = false, options) => {
-    doc.setFont("helvetica", bold ? "bold" : "normal");
+  const left = 51.36;
+  const right = 538.42;
+  const billingEdge = 507;
+  const tableAmount = 508;
+  const black = [0, 0, 0];
+  const gray = [66, 66, 66];
+  const white = [255, 255, 255];
+  function write(value, x, y, { size = 7.08, bold = false, color = black, align = "left", width } = {}) {
+    doc.setFont("Lora", bold ? "bold" : "normal");
     doc.setFontSize(size);
-    doc.text(String(value ?? ""), x, y, options);
-  };
-  const bar = (columns, y) => {
+    doc.setTextColor(...color);
+    const string = String(value ?? "");
+    const measured = doc.getTextWidth(string);
+    if (width && measured > width) doc.setFontSize(size * width / measured);
+    doc.text(string, x, y, { align });
+  }
+  const rightText = (value, y, options) => write(value, billingEdge, y, { align: "right", width: 287, ...options });
+  const amount = (value, y, bold = false) => write(cash(value) + (bold ? "Tk" : ""), tableAmount, y,
+    { align: "right", size: bold ? 7.44 : 6.36, bold, width: 52 });
+  const redHeader = (y, height, textY, labels) => {
     doc.setFillColor(...red);
-    doc.rect(left, y - 5, right - left, 8, "F");
-    doc.setTextColor(255, 255, 255);
-    columns.forEach(([label, x, align]) => text(label, x, y, 9, true, { align }));
-    doc.setTextColor(25, 29, 37);
-  };
-  const rule = (y) => {
-    doc.setDrawColor(218, 220, 224);
-    doc.line(left, y, right, y);
+    doc.rect(left, y, right - left, height, "F");
+    for (const [label, x] of labels) write(label, x, textY, { bold: true, color: white });
   };
 
-  doc.setTextColor(25, 29, 37);
-  doc.addImage(invoiceLogo, "PNG", left, 15, 15, 15);
-  text("Decor's Digital", left + 18, 25, 21, true);
-  text("Jannat Tower, 8B, Road 02, South Khulshi", left, 33, 9);
-  text("Chattogram, Bangladesh 4225", left, 38, 9);
-  text("PAYROLL INVOICE", right, 24, 19, true, { align: "right" });
-  text(record.invoiceNumber || "", right, 31, 9, true, { align: "right" });
-  text(record.status, right, 37, 9, false, { align: "right" });
-  text("Bill To", left, 53, 9, true);
-  const billTo = doc.splitTextToSize(record.employee + (record.designation ? " / " + record.designation : ""), 95);
-  doc.setFontSize(11);
-  doc.text(billTo, left, 59);
-  text("Payroll period  " + record.period, right, 53, 9, false, { align: "right" });
-  text("Invoice date  " + date(record.generatedAt || record.approvedAt || record.createdAt), right, 59, 9, false, { align: "right" });
-  if (record.dueDate) text("Due date  " + date(record.dueDate), right, 65, 9, false, { align: "right" });
+  doc.addImage(invoiceLogo, "PNG", 51.725, 60.58, 62.611, 55.537);
+  write("Decor's Digital", 60.12, 134.18, { bold: true });
+  write("Jannat Tower, 8B, Road 02, South Khulshi,", 60.12, 146.90, { color: gray });
+  write("Chattogram, Bangladesh", 60.12, 159.62, { color: gray });
+  write("4225", 60.12, 172.34, { color: gray });
 
-  const base = Math.max(78, 63 + billTo.length * 5);
-  bar([["#", 18], ["Item", 29], ["Qty", 122, "right"], ["Rate", 148, "right"], ["VAT", 168, "right"], ["Amount", 192, "right"]], base);
-  const items = [["Basic salary", record.basic], ["Additional earnings", record.additions], ["Deductions", -record.deductions]];
-  const amount = (value, x, y) => text(cash(value), x, y, 9, false, { align: "right" });
+  rightText("INVOICE", 69.84, { size: 12.48, bold: true, color: red });
+  rightText(record.invoiceNumber ? "# " + record.invoiceNumber : "", 85.34, { bold: true, color: gray });
+  rightText(record.status === "Paid" ? "PAID" : "DUE", 98.06, { bold: true, color: [255, 0, 0] });
+  rightText("Bill To: " + record.employee, 110.78, { bold: true });
+  rightText(record.designation || "", 123.50, { bold: true, color: gray });
+  rightText("Payroll Period: " + record.period, 136.22, { color: gray });
+  rightText("Invoice Date: " + date(record.generatedAt || record.approvedAt || record.createdAt), 161.66);
+  if (record.dueDate) rightText("Due Date: " + date(record.dueDate), 174.38);
+
+  redHeader(247.85, 16.08, 256.85, [
+    ["#", 69.744], ["Item", 167.66], ["Qty", 292.49], ["Rate", 366.19], ["VAT", 428.47], ["Amount", 476.02],
+  ]);
+  const items = [["Basic salary", record.basic], ["Additional earnings", record.additions]].filter(([, value], index) => index === 0 || value > 0);
   items.forEach(([label, value], index) => {
-    const y = base + 10 + index * 9;
-    text(index + 1, 18, y, 9);
-    text(label, 29, y, 9);
-    text("1", 122, y, 9, false, { align: "right" });
-    amount(value, 148, y);
-    text("—", 168, y, 9, false, { align: "right" });
-    amount(value, 192, y);
-    rule(y + 3);
+    const y = 271.97 + 10.15 * index;
+    write(index + 1, 73, y, { align: "center", size: 6.36 });
+    write(label, 96.14, y, { size: 6.36 });
+    write("1", 298, y, { align: "center", size: 6.36 });
+    write(cash(value), 385, y, { align: "right", size: 6.36, width: 55 });
+    write("-", 433, y, { align: "center", size: 6.36 });
+    amount(value, y);
   });
-  const subtotal = base + 38;
-  text("Sub Total (gross earnings)", left, subtotal, 9);
-  amount(record.basic + record.additions, 192, subtotal);
-  text("Total Payable Amount (BDT)", left, subtotal + 9, 11, true);
-  text(cash(record.net), 192, subtotal + 9, 11, true, { align: "right" });
+
+  doc.setFillColor(217, 217, 217);
+  doc.rect(left, 296.69, 410.02, 41.52, "F");
+  for (const [label, value, y] of [
+    ["Sub Total", record.basic + record.additions, 305.69],
+    ["Total Payable Amount", record.net, 319.49],
+    ["Deductions", record.deductions, 333.29],
+  ]) {
+    write(label, 459.8, y, { bold: true, align: "right" });
+    amount(value, y, true);
+  }
   const whole = Math.floor(record.net / 100);
   const fraction = record.net % 100;
-  text("With Words: " + words(whole) + " Taka" + (fraction ? " and " + words(fraction) + " Poisha" : "") + " Only", left, subtotal + 18, 9, false, { maxWidth: 175 });
+  write("With Words: " + words(whole) + " Taka" + (fraction ? " and " + words(fraction) + " Poisha" : "") + " Only",
+    294.6, 359.81, { bold: true, align: "center", color: red, width: 460 });
 
-  const payment = subtotal + 39;
-  text("Transactions", left, payment - 10, 11, true);
-  bar([["Payment #", 18], ["Payment Mode", 45], ["Date", 142], ["Amount", 192, "right"]], payment);
-  text(record.paymentReference || "—", 18, payment + 11, 8, false, { maxWidth: 23 });
+  write("Transactions:", 52.56, 386.33, { bold: true });
+  redHeader(396.41, 13.92, 405.29, [
+    ["Payment #", 54.12], ["Payment Mode", 225.89], ["Date", 426.79], ["Amount", 476.38],
+  ]);
+  write(record.paymentReference || "-", 54.12, 422.47, { width: 39 });
+  if (record.paidAt) write(date(record.paidAt), 434, 447.91, { align: "center", width: 46 });
+  amount(record.net, 447.91, true);
   const bank = record.bank;
   if (bank) {
-    const lines = ["Bank transfer", "Bank Name: " + bank.bankName, "A/C Number: " + bank.account,
-      "Branch Name: " + bank.branch, "Name: " + bank.holder, ...(bank.routing ? ["Routing Number: " + bank.routing] : [])];
-    let lineY = payment + 11;
-    const columns = lines.map((line) => doc.splitTextToSize(line, 91));
-    columns.forEach((lines) => { text(lines.join("\n"), 45, lineY, 8.5); lineY += 4.4 * lines.length; });
-    text(record.paidAt ? date(record.paidAt) : "—", 142, payment + 11, 8);
-    amount(record.net, 192, payment + 11);
-    rule(lineY + 4);
-    text("Terms & Conditions", left, lineY + 13, 9, true);
-    text("Payment is subject to the approved payroll record for the period shown.", left, lineY + 19, 8);
-    text("Authorized Signature", left, lineY + 34, 9, true);
+    [
+      ["Bank Name: " + bank.bankName, true],
+      ["A/C Number: " + bank.account, true],
+      ["Branch name: " + bank.branch, false],
+      ["Name: " + bank.holder, false],
+      ...(bank.routing ? [["Routing Number: " + bank.routing, true]] : []),
+    ].forEach(([label, bold], index) => write(label, 96.144, 422.47 + index * 12.72, { bold, width: 305 }));
   }
+
+  write("Terms & Conditions:", 52.56, 490.39);
+  write("i. This document records the approved payroll for the period shown.", 52.56, 503.11);
+  write("ii. Payment is made to the employee bank account shown above.", 52.56, 515.83);
+  write("Please contact HR for help with payroll or bank details.", 52.56, 556.75);
+  write("Authorized Signature", 52.56, 582.22);
   return Buffer.from(doc.output("arraybuffer"));
 }
