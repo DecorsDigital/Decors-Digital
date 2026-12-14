@@ -481,29 +481,44 @@ async function mutate(request, actor) {
       await update(ops.payroll, { _id: payroll._id, status: payroll.status }, changes);
       break;
     }
-    case "generatePayslip": {
+    case "generatePayslip":
+    case "deletePayslip": {
       check(access.payroll);
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
-      check(payroll);
-      if (payroll.invoiceTemplate !== PAYSLIP_TEMPLATE) {
-        check(!["Sending", "Sent"].includes(payroll.delivery), "This invoice has already entered email delivery.", 409);
+      check(payroll, "Approved payroll record not found.", 404);
+      check(payroll.delivery !== "Sending", "Wait until email delivery finishes before changing this PDF.", 409);
+      const revision = payroll.invoiceRevision ?? null;
+      const filter = {
+        _id: payroll._id, status: payroll.status, invoiceRevision: revision, delivery: { $ne: "Sending" },
+      };
+      let changes;
+      if (input.action === "deletePayslip") {
+        check(input.revision === revision, "This PDF changed. Reload payroll before deleting it.", 409);
+        check((payroll.invoiceNumber || payroll.delivery === "Sent") && !payroll.invoiceDeletedAt, "There is no saved PDF to delete.", 409);
+        changes = {
+          $set: { invoiceDeletedAt: now, invoiceDeletedBy: id, invoiceRevision: randomUUID() },
+          $unset: { privateInvoicePdf: "", invoicePdf: "", invoiceBank: "" },
+        };
+      } else {
         const invoiceNumber = payroll.invoiceNumber || "PS-" + payroll.period + "-" + randomUUID().slice(0, 12).toUpperCase();
         const banking = await ops.bank_details.findOne({ _id: payroll.user });
         check(banking?.privateDetails, "This employee needs to save their banking details before you can generate their invoice.", 409);
         const bank = JSON.parse(unseal(banking.privateDetails, "bank:" + payroll.user).toString("utf8"));
         const privateInvoicePdf = seal(payslip({ ...payroll, invoiceNumber, bank, generatedAt: now }), "invoice:" + payroll._id);
         const invoiceBank = { bankName: bank.bankName, lastFour: bank.account.slice(-4) };
-        const updated = await ops.payroll.updateOne({
-          _id: payroll._id, invoiceTemplate: payroll.invoiceTemplate || { $exists: false }, delivery: { $nin: ["Sending", "Sent"] },
-        }, { $set: { invoiceNumber, privateInvoicePdf, invoiceBank, invoiceTemplate: PAYSLIP_TEMPLATE, generatedAt: now, generatedBy: id } });
-        check(updated.matchedCount, "The invoice changed. Reload payroll before trying again.", 409);
+        changes = {
+          $set: { invoiceNumber, privateInvoicePdf, invoiceBank, invoiceTemplate: PAYSLIP_TEMPLATE, invoiceRevision: randomUUID(), generatedAt: now, generatedBy: id },
+          $unset: { invoiceDeletedAt: "", invoiceDeletedBy: "", invoicePdf: "" },
+        };
       }
+      const updated = await ops.payroll.updateOne(filter, changes);
+      check(updated.matchedCount, "The invoice changed. Reload payroll before trying again.", 409);
       break;
     }
     case "payslip": {
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] },
         ...(access.payroll ? {} : { user: id }) });
-      check(payroll?.invoiceNumber || payroll?.delivery === "Sent", "Generate the payslip invoice first.", 409);
+      check(!payroll?.invoiceDeletedAt && (payroll?.invoiceNumber || payroll?.delivery === "Sent"), "Generate the payslip invoice first.", 409);
       return new Response(invoiceBytes(payroll), { headers: {
         "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
         "Content-Disposition": 'attachment; filename="payslip-' + payroll.period + '.pdf"',
@@ -513,11 +528,11 @@ async function mutate(request, actor) {
       check(access.people);
       check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Payroll email is not configured.", 503);
       const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
-      check(payroll?.invoiceNumber, "Generate the payslip invoice first.", 409);
+      check(payroll?.invoiceNumber && !payroll.invoiceDeletedAt, "Generate the payslip invoice first.", 409);
       const employee = await activeUser(payroll.user);
       check(employee.emailVerifiedAt, "Verify the employee work email first.", 400);
       const claimed = await ops.payroll.updateOne(
-        { _id: payroll._id, invoiceTemplate: payroll.invoiceTemplate || { $exists: false }, delivery: { $nin: ["Sending", "Sent"] } },
+        { _id: payroll._id, invoiceRevision: payroll.invoiceRevision ?? null, invoiceDeletedAt: { $exists: false }, delivery: { $nin: ["Sending", "Sent"] } },
         { $set: { delivery: "Sending", deliveryAttemptAt: now, deliveryBy: id }, $inc: { deliveryAttempts: 1 } },
       );
       check(claimed.matchedCount, "This payslip was already submitted for delivery.", 409);

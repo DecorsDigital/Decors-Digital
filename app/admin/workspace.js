@@ -404,18 +404,26 @@ export default function Workspace() {
           <Panel title="Payslips"><Rows items={payroll} empty="No payslips available." render={(item) => {
             const next = { Draft: "Review", Review: "Approved", Approved: "Paid" }[item.status];
             const available = ["Approved", "Paid"].includes(item.status);
+            const hasPdf = !item.invoiceDeletedAt && Boolean(item.invoiceNumber || item.delivery === "Sent");
             const bank = item.invoiceBank || (access.payroll ? banking.get(item.user) : null);
             return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
               <p>Net pay {bdt.format(item.net / 100)}</p>
               {bank && <p>{bank.bankName} · account ending {bank.lastFour}</p>}
-              {available && access.payroll && !item.invoiceNumber && !bank && <p>Banking details required before generating the invoice.</p>}
-              {item.invoiceNumber && <p>Invoice {item.invoiceNumber}</p>}
+              {available && access.payroll && !hasPdf && !bank && <p>Banking details required before generating the invoice.</p>}
+              {item.invoiceNumber && <p>Invoice {item.invoiceNumber}{item.invoiceDeletedAt ? " · PDF deleted" : ""}</p>}
               {item.delivery && access.people && <p>Email delivery {item.delivery}</p>}
               <div className={styles.actions}>
-                {available && access.payroll && bank && item.invoiceTemplate !== "invoice-reference-v2" && !["Sending", "Sent"].includes(item.delivery) &&
-                  <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{item.invoiceNumber ? "Regenerate with new template" : "Generate payslip invoice"}</button>}
-                {available && (item.invoiceNumber || item.delivery === "Sent") && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
-                {available && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) && <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
+                {available && access.payroll && item.delivery !== "Sending" && bank &&
+                  <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{hasPdf ? "Regenerate PDF" : "Generate payslip invoice"}</button>}
+                {available && hasPdf && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
+                {available && hasPdf && access.payroll && item.delivery !== "Sending" &&
+                  <button onClick={() => {
+                    if (window.confirm("Delete the saved payslip PDF? The payroll record and email history will be kept.")) {
+                      void submit({ action: "deletePayslip", id: item._id, revision: item.invoiceRevision ?? null });
+                    }
+                  }}>Delete PDF</button>}
+                {available && hasPdf && item.invoiceNumber && access.people && !["Sent", "Sending"].includes(item.delivery) &&
+                  <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email approved payslip</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}
               </div>
               {next === "Paid" && access.pay && <Form action="payrollStatus" label="Mark paid" submit={(values) => submit({ ...values, id: item._id, status: next })}><Field name="reference" label="Payment reference" /></Form>}
