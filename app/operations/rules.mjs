@@ -1,0 +1,33 @@
+export const roles = ["admin", "hr", "finance", "project-manager", "employee"];
+export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "Completed"];
+export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document"];
+
+export function permissions(role) {
+  return {
+    accounts: role === "admin",
+    people: role === "admin" || role === "hr",
+    payroll: ["admin", "hr", "finance"].includes(role),
+    pay: ["admin", "finance"].includes(role),
+    projects: ["admin", "project-manager"].includes(role),
+    finance: role === "admin",
+  };
+}
+
+export function dhakaDate(now) {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Dhaka" }).format(now);
+}
+
+export function taskTransition(from, to, manages, assigned) {
+  if (!statuses.includes(to) || from === to || from === "Completed") return false;
+  if (manages) return !["Completed", "Changes Requested"].includes(to) || from === "In Review";
+  return assigned && (
+    (["Backlog", "To Do", "Changes Requested"].includes(from) && to === "In Progress") ||
+    (from === "In Progress" && to === "In Review")
+  );
+}
+
+export function payrollTransition(from, to, access) {
+  return (from === "Draft" && to === "Review" && access.payroll) ||
+    (from === "Review" && to === "Approved" && access.people) ||
+    (from === "Approved" && to === "Paid" && access.pay);
+}

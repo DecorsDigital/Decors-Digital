@@ -1,0 +1,46 @@
+export async function workspaceInbox(actor, ops) {
+  const since = new Date(Date.now() - 30 * 86400000);
+  const recent = (collection, filter, key = "createdAt") => collection.find({
+    ...filter, [key]: { $gte: since },
+  }).sort({ [key]: -1, _id: -1 }).limit(25).toArray();
+  const team = { user: { $ne: actor.id } };
+  const [registrations, attendance, requests, time, direct, decisions, seen] = await Promise.all([
+    actor.access.people ? recent(actor.users, { workspaceAccount: true, registrationStatus: "pending" }) : [],
+    actor.access.people ? recent(ops.attendance, team, "checkIn") : [],
+    actor.access.people ? recent(ops.requests, { ...team, status: "Pending" }) : [],
+    actor.access.accounts ? recent(ops.time_entries, { ...team, status: "Pending" }) : [],
+    recent(ops.messages, { participants: actor.id, sender: { $ne: actor.id } }),
+    recent(ops.requests, { user: actor.id, status: { $in: ["Approved", "Rejected"] } }, "updatedAt"),
+    ops.inbox.findOne({ _id: actor.id }),
+  ]);
+  const names = new Map((await actor.users.find({ _id: { $in: [...new Set([...attendance, ...requests, ...time].map((entry) => entry.user))] } },
+    { projection: { name: 1 } }).toArray()).map((person) => [person._id, person.name]));
+  const name = (id) => names.get(id) || "Team member";
+  return [
+    ...registrations.map((i) => ({ id: "reg:" + i._id + (i.emailVerifiedAt ? ":verified" : ""), date: i.emailVerifiedAt || i.createdAt, title: i.name + " registered",
+      detail: i.emailVerifiedAt ? "Email verified · ready for review" : "Awaiting email confirmation", tab: "People", important: true })),
+    ...attendance.map((i) => ({ id: "in:" + i._id, date: i.checkIn, title: name(i.user) + " checked in",
+      detail: i.status, tab: "Attendance", subject: i.user, important: i.status === "Late" })),
+    ...requests.map((i) => ({ id: "req:" + i._id, date: i.createdAt, title: i.type + " request",
+      detail: name(i.user) + " · " + i.start, tab: "Requests", important: true })),
+    ...time.map((i) => ({ id: "time:" + i._id, date: i.createdAt, title: "Manual time entry",
+      detail: name(i.user) + " · " + i.title, tab: "Time", important: true })),
+    ...direct.map((i) => ({ id: "dm:" + i._id, date: i.createdAt, title: "Message from " + i.senderName,
+      detail: "Direct message", tab: "Messages", subject: "direct:" + i.sender, important: false })),
+    ...decisions.map((i) => ({ id: "decision:" + i._id + ":" + i.status, date: i.updatedAt,
+      title: i.type + " request " + i.status.toLowerCase(), detail: i.start, tab: "Requests", important: true })),
+  ].sort((a, b) => +b.date - +a.date).slice(0, 100)
+    .map((item) => ({ ...item, read: +item.date <= +(seen?.readThrough || 0) || (seen?.events || []).includes(item.id) }));
+}
+
+export async function markInboxRead(actor, ops, target) {
+  const entries = await workspaceInbox(actor, ops);
+  const events = entries.filter((item) => !item.read && (target === "all" || item.id === target)).map((item) => item.id);
+  if (!events.length) return;
+  await ops.inbox.updateOne({ _id: actor.id }, [
+    { $set: { events: { $slice: [{ $concatArrays: [
+      { $setDifference: [{ $ifNull: ["$events", []] }, { $literal: events }] },
+      { $literal: events },
+    ] }, -250] } } },
+  ], { upsert: true });
+}

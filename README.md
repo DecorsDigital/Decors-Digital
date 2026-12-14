@@ -300,3 +300,103 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 **Made with ❤️ by Decor's Digital Team**
 
 *Built with Next.js, Tailwind CSS, and Bootstrap*
+
+## Internal operations workspace
+
+Open `/admin/` and sign in through the existing NextAuth credentials provider.
+The workspace uses the repository's existing MongoDB connection. Its operational
+records live in `admin_system.ops_*`. Employee accounts live in
+`decors_digital.users` with a workspace marker. The existing finance tracker
+continues to use its original routes and collections.
+
+| Role | Workspace access |
+| --- | --- |
+| Super admin | People, account provisioning and deactivation, attendance policy, all projects, payroll and legacy finance |
+| HR manager | Employee directory, attendance, request decisions, leave entitlements, payroll review and approval, approved payslip email |
+| Finance manager | Prepare and review payroll, record payments, download approved payroll |
+| Project manager | Own clients and projects, assignment and review for managed projects |
+| Employee | Personal attendance, requests and approved payslips, project boards for memberships, assigned task submission |
+
+Direct messages are scoped to participants for all roles. The API resolves
+workspace role and account status from MongoDB on every request. Legacy finance
+continues to use its existing admin authorization. Public admin registration is
+disabled on this branch. Review existing admin membership before rollout,
+because accounts created before this change retain their existing access.
+
+### Preview configuration
+
+1. Use an isolated MongoDB deployment or a preview database user with access to
+   separate preview storage. The application expects the database names
+   `decors_digital` and `admin_system`, so use a separate cluster or isolated
+   MongoDB project when production uses those same names. MongoDB must support
+   transactions for leave approvals.
+2. Set `MONGODB_URI`, `NEXTAUTH_SECRET` and `NEXTAUTH_URL` in the preview
+   environment. Use the preview origin as `NEXTAUTH_URL`. Set
+   `ADMIN_USERNAME` and `ADMIN_PASSWORD` for the preview bootstrap account.
+   Set `JWT_SECRET` if exercising the legacy finance tracker. Use unrelated
+   secrets for preview and production.
+3. Run `node scripts/internal-operations-indexes.mjs` with the preview
+   connection string. Sign in at `/admin/` and use People to provision the four
+   workspace roles with unique work addresses and passwords. Give test users
+   their credentials privately.
+4. For approved payslip delivery, configure `EMAIL_USER`, `EMAIL_PASS` and
+   optionally `EMAIL_FROM`. Use a test inbox when validating delivery.
+   The administrator marks an address verified after checking ownership.
+   If a delivery stays in Sending, reconcile it with the SMTP provider before
+   resetting its status, since the provider may have accepted the message.
+
+Attendance uses Dhaka time. Set the office start and grace period in Settings
+to classify late arrivals. Approved WFH takes precedence over Late and Present.
+Employees submit requests from the same screen, and HR enters chargeable
+leave days during approval. Approval and the corresponding leave-balance
+update are a single MongoDB transaction. Payroll stores BDT in integer poisha
+and locks financial fields by design after creation. Managers must review
+submitted work before completion. Chat refreshes every 12 seconds while
+the Messages tab is visible.
+
+### Scope and verification
+
+This release covers the core workspace. Geofencing and office IP verification,
+absence automation, leave cancellation and annual carry-forward, automatic
+overtime valuation, automated payroll drafts and period-level processing,
+finance ledger extensions, secure document uploads, project channels, and
+scheduled notifications remain separate implementation work. The frontend
+currently limits displayed history per section and has no archive pagination.
+Existing finance records are outside the new workspace collections.
+
+Run `node --test scripts/internal-operations.test.mjs` for role, task, payroll
+and date rules. Run `npm run build` for the application build. Complete
+authenticated browser, MongoDB, and SMTP verification with the isolated
+environment before rolling out the workspace to employees.
+
+### Employee self-registration
+
+Employees open **Create an employee account** on the workspace sign-in page.
+Employees confirm their work email from a single-use link. New registrations
+appear in **People → Pending registrations**. HR or an administrator verifies
+identity before approving a registration with a confirmed email. Approval enables the employee role and records
+the reviewer. Applicants cannot choose a role. Contact information is
+visible to the employee and authorized People staff.
+
+
+### Task time, chat, attendance and payslip invoices
+
+- Project managers set project dates and update task dates, assignees, supervisors,
+  priorities and estimates. Timers record server timestamps. Stopping a timer
+  writes the entry and removes the running timer in one transaction.
+- The Time tab includes an administrator review queue. Manually logged minutes
+  contribute to task totals after approval. Set `OPS_REVIEW_EMAIL` to receive
+  an email when a manual entry is submitted.
+- Workspace chat includes General, authorized project and client channels, and
+  direct conversations. Attachment downloads apply the same access checks as
+  messages. Each message can carry a single PDF, image, TXT or CSV up to 1 MB.
+- In Settings, set scheduled workdays before using the absence colors. The
+  calendar shows completed workdays at the configured target (seven hours by
+  default), and distinguishes late arrivals, approved leave and absences.
+- Generate payslip invoice on an approved or paid record before sending it.
+  The generated, numbered PDF is stored on the employee's payroll record and
+  emailed as an attachment from the configured workspace sender.
+- Email confirmation, payroll delivery and optional time-review email use
+  `EMAIL_USER`, `EMAIL_PASS` and optionally `EMAIL_FROM`. Confirmation links
+  expire after 24 hours. Set the deployment origin using `NEXTAUTH_URL`; Vercel
+  previews use their deployment hostname.
