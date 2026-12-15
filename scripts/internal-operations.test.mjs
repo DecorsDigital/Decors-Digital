@@ -75,6 +75,9 @@ test("Hostinger attendance requires matching proxy IPs and the configured office
   });
 
   assert.equal(canClock(policy, requestIp(request(office, `${outside}, ${office}`), false)), true);
+  assert.equal(canClock({ enabled: false, ips: [office] }, null), true);
+  assert.equal(canClock({ enabled: false, ips: [office] }, outside), true);
+  assert.equal(canClock({ enabled: true, ips: [office, outside] }, outside), true);
   assert.equal(canClock(policy, requestIp(request(outside, `${office}, ${outside}`), false)), false);
   assert.equal(requestIp(request(office, outside), false), null);
   assert.equal(requestIp(request(office, office, "decorsdigital.com"), false), office);
@@ -89,4 +92,36 @@ test("employee IDs are stable for existing signup records and preserve assigned 
   assert.match(identifier, /^DW-20261214-[0-9A-F]{12}$/);
   assert.notEqual(identifier, employeeId({ ...profile, _id: "ops:other@example.test" }));
   assert.equal(identifier, employeeId({ ...profile, joined: "2027-01-01", employeeId: identifier }));
+});
+
+test("paid salary emails use the employee, payroll month, and configured addresses", async () => {
+  const { salaryPaidMail } = await import("../app/operations/mail.js");
+  const { salaryInvoiceNumber } = await import("../app/operations/employee-id.mjs");
+  const mail = salaryPaidMail("Sample Employee", "2026-12", "hr@example.test", "no-reply@example.test");
+  assert.equal(salaryInvoiceNumber("2026-12-15", "EMP-007"), "PS-15-12-2026-EMP-007");
+  assert.equal(mail.subject, "Your Salary Has Been Paid | December 2026 | Decor’s Digital");
+  assert.match(mail.text, /Dear Sample Employee,[\s\S]+December 2026[\s\S]+hr@example\.test/);
+  assert.equal(mail.replyTo, "no-reply@example.test");
+});
+
+test("report exports produce paginated PDFs with real rows and an empty state", async () => {
+  const { reportPdf } = await import("../app/operations/report-pdf.js");
+  for (const rows of [[], Array.from({ length: 120 }, (_, index) => ["Sample employee", String(index)])]) {
+    const pdf = reportPdf("Attendance report", "December 2026", ["Employee", "Line"], rows);
+    assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+    const count = Number(pdf.toString().match(/\/Count (\d+)/)?.[1]);
+    assert.equal(count > 1, rows.length > 0);
+  }
+});
+
+test("custom usernames normalize case and use the same syntax in forms and on the server", async () => {
+  const { normalizeUsername, usernamePattern, duplicateUsername } = await import("../app/operations/username.mjs");
+  assert.equal(normalizeUsername("Alex.Morgan-2"), "alex.morgan-2");
+  assert.equal(normalizeUsername(" alex_morgan "), "alex_morgan");
+  assert.equal(normalizeUsername("alex@example.test"), null);
+  assert.equal(normalizeUsername("-alex"), null);
+  assert.equal(normalizeUsername("a".repeat(31)), null);
+  assert.equal(new RegExp("^" + usernamePattern + "$", "v").test("Alex.Morgan-2"), true);
+  assert.equal(duplicateUsername({ code: 11000, keyPattern: { workspaceUsernameKey: 1 } }), true);
+  assert.equal(Boolean(duplicateUsername({ code: 11000, keyPattern: { _id: 1 } })), false);
 });

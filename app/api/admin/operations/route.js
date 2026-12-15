@@ -1,9 +1,11 @@
+import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
+import { reportPdf } from "../../../operations/report-pdf";
 import { departments, designations } from "../../../operations/employee.mjs";
-import { employeeId } from "../../../operations/employee-id.mjs";
+import { employeeId, salaryInvoiceNumber } from "../../../operations/employee-id.mjs";
 import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
-import { sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
@@ -11,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { datedRequestTypes, ratingFields, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +45,29 @@ function money(value) {
   return Math.round(Number(value) * 100);
 }
 
+function pdfDownload(filename, bytes) {
+  return new Response(bytes, { headers: { "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
+    "Content-Disposition": 'attachment; filename="' + filename + '"' } });
+}
+
+async function messageUnread(actor, ops) {
+  const [marks, projects] = await Promise.all([
+    ops.message_reads.find({ user: actor.id }).toArray(),
+    ops.projects.find(projectScope(actor), { projection: { _id: 1, client: 1 } }).toArray(),
+  ]);
+  const rooms = projects.map((project) => project._id);
+  const tasks = await ops.tasks.distinct("_id", { project: { $in: rooms } });
+  const read = marks.map((mark) => ({
+    ...(mark.channel === "direct" ? { participants: actor.id, sender: mark.room }
+      : mark.channel === "team" ? { channel: "team" } : { channel: mark.channel, room: mark.room }),
+    createdAt: { $lte: mark.through },
+  }));
+  return ops.messages.countDocuments({ sender: { $ne: actor.id }, createdAt: { $gt: new Date(Date.now() - 30 * 86400000) },
+    ...(read.length ? { $nor: read } : {}),
+    $or: [{ participants: actor.id }, { channel: "team" }, { channel: "project", room: { $in: rooms } },
+      { channel: "task", room: { $in: tasks } }, { channel: "client", room: { $in: projects.map((project) => project.client) } }] }, { limit: 100 });
+}
+
 async function context(request) {
   const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET });
   check(token?.sub, "Sign in to continue.", 401);
@@ -71,7 +96,7 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details", "announcements", "announcement_delivery", "ratings", "message_reads"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
@@ -100,9 +125,15 @@ async function conversationFilter(actor, ops, channel, room) {
 }
 
 async function conversationHistory(actor, ops, query) {
-  const filter = await conversationFilter(actor, ops, query.get("channel"), query.get("room"));
-  return ops.messages.find(filter, { projection: { "attachment.data": 0 } })
-    .sort({ createdAt: -1, _id: -1 }).limit(150).toArray();
+  const channel = query.get("channel");
+  const room = channel === "team" ? "" : query.get("room");
+  const filter = await conversationFilter(actor, ops, channel, room);
+  const rows = await ops.messages.find(filter, { projection: { "attachment.data": 0 } }).sort({ createdAt: -1, _id: -1 }).limit(150).toArray();
+  if (rows[0]?.createdAt) {
+    await ops.message_reads.updateOne({ _id: JSON.stringify([actor.id, channel, room]) },
+      { $max: { through: rows[0].createdAt }, $setOnInsert: { user: actor.id, channel, room } }, { upsert: true });
+  }
+  return rows;
 }
 
 async function attendanceHistory(actor, employee) {
@@ -153,7 +184,7 @@ async function snapshot(actor, request) {
   const ownBankDetails = ownBankRecord?.privateDetails
     ? JSON.parse(unseal(ownBankRecord.privateDetails, "bank:" + id).toString("utf8")) : null;
   const currentIp = requestIp(request);
-  return { me: { id, employeeId: actor.profile.workspaceAccount ? employeeId(actor.profile) : undefined, detailReview: actor.profile.detailReview, name: actor.name, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
+  return { me: { id, employeeId: actor.profile.workspaceAccount ? employeeId(actor.profile) : undefined, detailReview: actor.profile.detailReview, name: actor.name, username: actor.profile.username, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
     attendance, requests, clients, projects, tasks, people: people.map((person) => access.people ? { ...person, employeeId: employeeId(person) } : person), payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles, ownBankDetails,
     officeNetwork: { enabled: Boolean(officePolicy?.enabled), allowed: canClock(officePolicy, currentIp), ...(access.accounts
       ? { ips: officePolicy?.ips || [], currentIp } : {}) } };
@@ -219,6 +250,113 @@ async function mutate(request, actor) {
     : payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll);
 
   switch (input.action) {
+    case "updateUsername": {
+      check(actor.profile.workspaceAccount === true);
+      const username = normalizeUsername(input.username);
+      check(username, usernameHelp, 400);
+      check(await usernameAvailable(actor.client.db("decors_digital"), username, id), "That username is already taken. Choose another.", 409);
+      await update(users, { _id: id, workspaceAccount: true, isActive: true }, { username, workspaceUsernameKey: username });
+      break;
+    }
+    case "setEmployeeId": {
+      check(access.accounts);
+      const number = field(input.employeeId, 40);
+      check(/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(number), "Use letters, numbers, and hyphens for the employee ID.", 400);
+      const employee = await activeUser(input.user);
+      await users.createIndex({ employeeId: 1 }, { unique: true, partialFilterExpression: { employeeId: { $type: "string" } } });
+      await update(users, { _id: employee._id, workspaceAccount: true, isActive: true }, { employeeId: number.toUpperCase() });
+      break;
+    }
+    case "rateWorkplace": {
+      check(actor.profile.workspaceAccount === true);
+      const scores = Object.fromEntries(ratingFields.map(([name]) => [name, Number(input[name])]));
+      check(Object.values(scores).every((score) => Number.isInteger(score) && score >= 1 && score <= 5), "Rate each category from 1 to 5.", 400);
+      const comment = typeof input.comment === "string" ? input.comment.trim() : "";
+      check(comment.length <= 1000, "Keep feedback within 1,000 characters.", 400);
+      const month = today.slice(0, 7);
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const marked = await users.updateOne({ _id: id, isActive: true, lastRatingMonth: { $ne: month } }, { $set: { lastRatingMonth: month } }, { session });
+          check(marked.matchedCount, "You already submitted feedback this month.", 409);
+          await ops.ratings.insertOne({ _id: randomUUID(), month, ...scores, comment }, { session });
+        });
+      } finally {
+        await session.endSession();
+      }
+      break;
+    }
+    case "publishAnnouncement": {
+      check(access.accounts);
+      const title = field(input.title, 140);
+      const body = field(input.body, 5000);
+      const recipients = await users.find({ workspaceAccount: true, isActive: true, email: { $type: "string" } }, { projection: { email: 1 } }).toArray();
+      const announcement = randomUUID();
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await ops.announcements.insertOne({ _id: announcement, title, body, ...record }, { session });
+          if (recipients.length) await ops.announcement_delivery.insertMany(recipients.map(({ _id, email }) =>
+            ({ _id: announcement + ":" + _id, announcement, email, status: "Pending" })), { session });
+        });
+      } finally {
+        await session.endSession();
+      }
+      return Response.json({ announcement });
+    }
+    case "deliverAnnouncement": {
+      check(access.accounts);
+      check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Announcement email is not configured.", 503);
+      const item = await ops.announcements.findOne({ _id: key() });
+      check(item, "Announcement unavailable.", 404);
+      const mail = announcementMail(item.title, item.body);
+      const batch = await ops.announcement_delivery.find({ announcement: item._id, status: "Pending" }).limit(5).toArray();
+      await Promise.all(batch.map(async (recipient) => {
+        const claimed = await ops.announcement_delivery.updateOne({ _id: recipient._id, status: "Pending" }, { $set: { status: "Sending" } });
+        if (!claimed.modifiedCount) return;
+        let status;
+        try {
+          const sent = await sendWorkspaceMail({ ...mail, to: recipient.email });
+          status = sent.accepted?.length ? "Sent" : "Failed";
+        } catch {
+          status = "Unconfirmed";
+        }
+        await ops.announcement_delivery.updateOne({ _id: recipient._id }, { $set: { status } });
+      }));
+      return Response.json({ remaining: await ops.announcement_delivery.countDocuments({ announcement: item._id, status: "Pending" }) });
+    }
+    case "attendanceReport": {
+      const user = input.user || id;
+      check(user === id || access.people);
+      const month = typeof input.month === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.month) ? input.month : "";
+      const start = date(month ? month + "-01" : input.start);
+      const end = date(month ? new Date(Date.parse(start) + 32 * 86400000).toISOString().slice(0, 7) + "-01" : input.end);
+      const last = month ? new Date(Date.parse(end) - 86400000).toISOString().slice(0, 10) : end;
+      check(last >= start && Date.parse(last) - Date.parse(start) <= 366 * 86400000, "Choose a date range of up to one year.", 400);
+      const person = user === id ? actor.profile : await activeUser(user);
+      const entries = await ops.attendance.find({ user, day: { $gte: start, $lte: last } }).sort({ day: 1 }).toArray();
+      const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      return pdfDownload("attendance-" + start + "-to-" + last + ".pdf", reportPdf("Attendance report",
+        (person.name || actor.name) + " | " + start + " to " + last + " | Asia/Dhaka",
+        ["Date", "Check-in", "Check-out", "Hours", "Status"], entries.map((entry) => [entry.day, time.format(new Date(entry.checkIn)),
+          entry.checkOut ? time.format(new Date(entry.checkOut)) : "-", entry.checkOut ? ((+new Date(entry.checkOut) - +new Date(entry.checkIn)) / 3600000).toFixed(2) : "-", entry.status])));
+    }
+    case "annualPayrollReport": {
+      check(access.accounts);
+      const year = field(input.year, 4);
+      check(/^\d{4}$/.test(year), "Enter a four-digit year.", 400);
+      const employee = input.user ? await users.findOne({ _id: field(input.user), workspaceAccount: true }, { projection: { name: 1 } }) : null;
+      check(!input.user || employee, "Choose a valid employee.", 400);
+      const entries = await ops.payroll.find({ ...(employee ? { user: employee._id } : {}),
+        period: { $gte: year + "-01", $lte: year + "-12" }, status: { $in: ["Approved", "Paid"] } },
+        { projection: { employee: 1, period: 1, basic: 1, additions: 1, deductions: 1, net: 1, status: 1 } }).sort({ employee: 1, period: 1 }).toArray();
+      const cash = (amount) => (Number(amount || 0) / 100).toFixed(2);
+      const totals = entries.reduce((sum, item) => sum.map((value, index) => value + (item[["basic", "additions", "deductions", "net"][index]] || 0)), [0, 0, 0, 0]);
+      return pdfDownload("payroll-statement-" + year + ".pdf", reportPdf("Annual payroll statement",
+        year + " | " + (employee?.name || "All employees") + " | Amounts in BDT",
+        ["Employee", "Period", "Basic", "Additions", "Deductions", "Net pay", "Status"],
+        [...entries.map((item) => [item.employee, item.period, cash(item.basic), cash(item.additions), cash(item.deductions), cash(item.net), item.status]), ["Total", "", ...totals.map(cash), ""]]));
+    }
     case "requestDetailsReview": {
       check(actor.profile.workspaceAccount);
       check(["profile", "bank"].includes(input.section), "Choose a section.", 400);
@@ -265,12 +403,12 @@ async function mutate(request, actor) {
     case "officeNetwork": {
       check(access.accounts);
       check(typeof input.enabled === "boolean" && typeof input.ips === "string", "Enter valid office network settings.", 400);
-      const addresses = input.ips.split(/[\s,]+/).filter(Boolean).map(normalizeIp);
+      const addresses = [...new Set(input.ips.split(/[\s,;]+/).filter(Boolean).map(normalizeIp))];
       check(addresses.length <= 10 && addresses.every(Boolean), "Enter up to 10 individual IPv4 or IPv6 addresses.", 400);
       check(!input.enabled || addresses.length, "Add an office public IP before enabling the restriction.", 400);
-      check(!input.enabled || process.env.VERCEL === "1", "Office network enforcement requires a trusted Vercel deployment.", 400);
+      check(!input.enabled || requestIp(request), "This deployment could not verify your connection IP. Turn off VPN or Private Relay and try again.", 400);
       await ops.settings.updateOne({ _id: "office-network" }, {
-        $set: { enabled: input.enabled, ips: [...new Set(addresses)], updatedAt: now, updatedBy: id },
+        $set: { enabled: input.enabled, ips: addresses, updatedAt: now, updatedBy: id },
       }, { upsert: true });
       break;
     }
@@ -393,20 +531,26 @@ async function mutate(request, actor) {
     }
     case "request": {
       check(requestTypes.includes(input.type), "Choose a request type.", 400);
-      const start = date(input.start);
-      const end = date(input.end);
-      check(end >= start, "End date must be on or after the start date.", 400);
-      if (input.type === "Leave") check(start.slice(0, 4) === end.slice(0, 4), "Submit separate leave requests for each year.", 400);
-      const existing = await ops.requests.findOne({ user: id, type: input.type, status: { $in: ["Pending", "Approved"] }, start: { $lte: end }, end: { $gte: start } });
-      check(!existing, "A request already covers these dates.", 409);
-      await ops.requests.insertOne({ _id: randomUUID(), user: id, type: input.type, start, end, detail: field(input.detail, 2000), status: "Pending", ...record });
+      let dates = {};
+      if (datedRequestTypes.includes(input.type)) {
+        const start = date(input.start);
+        const end = input.end ? date(input.end) : start;
+        check(end >= start, "End date must be on or after the start date.", 400);
+        if (input.type === "Leave") check(start.slice(0, 4) === end.slice(0, 4), "Submit separate leave requests for each year.", 400);
+        const existing = await ops.requests.findOne({ user: id, type: input.type, status: { $in: ["Pending", "Approved"] }, start: { $lte: end }, end: { $gte: start } });
+        check(!existing, "A request already covers these dates.", 409);
+        dates = { start, end };
+      }
+      await ops.requests.insertOne({ _id: randomUUID(), user: id, type: input.type, ...dates, detail: field(input.detail, 2000), status: "Pending", ...record });
       break;
     }
     case "decideRequest": {
       check(access.people);
       check(["Approved", "Rejected"].includes(input.status), "Choose a decision.", 400);
       const filter = { _id: key(), status: "Pending", user: { $ne: id } };
-      const decision = field(input.detail, 1000);
+      check(input.detail == null || (typeof input.detail === "string" && input.detail.length <= 1000),
+        "Keep the review comment within 1,000 characters.", 400);
+      const decision = input.detail?.trim() || "";
       const item = await ops.requests.findOne(filter);
       check(item, "The request is no longer available for review.", 409);
       if (item.type !== "Leave" || input.status !== "Approved") {
@@ -611,17 +755,21 @@ async function mutate(request, actor) {
     case "emailPayslip": {
       check(access.people);
       check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Payroll email is not configured.", 503);
-      const payroll = await ops.payroll.findOne({ _id: key(), status: { $in: ["Approved", "Paid"] } });
+      const payroll = await ops.payroll.findOne({ _id: key(), status: "Paid" });
+      check(payroll, "Confirm payment before sending a salary email.", 409);
+      const hrEmail = process.env.PAYROLL_HR_EMAIL;
+      const noReply = process.env.PAYROLL_NO_REPLY_EMAIL;
+      check([hrEmail, noReply].every((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "")), "Configure the payroll HR and no-reply email addresses first.", 503);
       check((payroll?.generatedAt || payroll?.invoiceNumber) && !payroll.invoiceDeletedAt, "Generate the payslip invoice first.", 409);
       const employee = await activeUser(payroll.user);
       check(employee.emailVerifiedAt, "Verify the employee work email first.", 400);
       const claimed = await ops.payroll.updateOne(
-        { _id: payroll._id, invoiceRevision: payroll.invoiceRevision ?? null, invoiceDeletedAt: { $exists: false }, delivery: { $nin: ["Sending", "Sent", "Unconfirmed"] } },
+        { _id: payroll._id, status: "Paid", invoiceRevision: payroll.invoiceRevision ?? null, invoiceDeletedAt: { $exists: false }, delivery: { $nin: ["Sending", "Sent", "Unconfirmed"] } },
         { $set: { delivery: "Sending", deliveryAttemptAt: now, deliveryBy: id }, $inc: { deliveryAttempts: 1 } },
       );
       check(claimed.matchedCount, "This payslip was already submitted for delivery.", 409);
       const employeeNumber = employeeId(employee);
-      const invoiceNumber = today.replaceAll("-", "") + "-" + employeeNumber;
+      const invoiceNumber = salaryInvoiceNumber(today, employeeNumber);
       let privateInvoicePdf;
       try {
         const bank = payroll.invoiceBankSnapshot
@@ -630,9 +778,7 @@ async function mutate(request, actor) {
         const pdf = payslip({ ...payroll, bank, employeeId: employeeNumber, invoiceNumber, generatedAt: now });
         privateInvoicePdf = seal(pdf, "invoice:" + payroll._id);
         const delivery = await sendWorkspaceMail({ to: employee.email,
-          subject: "Decor's OS salary invoice | " + payroll.period,
-          text: "Hello,\n\nYour salary invoice for " + payroll.period + " is attached.\n\nInvoice number: " + invoiceNumber +
-            "\nEmployee ID: " + employeeNumber + "\n\nFor questions about this invoice, contact your payroll administrator.\n\nDecor's OS",
+          ...salaryPaidMail(employee.name, payroll.period, hrEmail, noReply),
           attachments: [{ filename: "salary-invoice-" + invoiceNumber + ".pdf", content: pdf }],
         });
         if (!delivery.accepted?.length) throw Object.assign(new Error("Recipient not accepted"), { code: "EENVELOPE" });
@@ -700,12 +846,33 @@ async function handle(request, write) {
     const query = new URL(request.url).searchParams;
     const ops = collections(actor.db);
     let result;
-    if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
+    if (query.has("messagesUnread")) result = { count: await messageUnread(actor, ops) };
+    else if (query.has("announcements")) {
+      const notices = await ops.announcements.find({}, { projection: { title: 1, body: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(50).toArray();
+      const counts = actor.access.accounts ? await ops.announcement_delivery.aggregate([
+        { $match: { announcement: { $in: notices.map((notice) => notice._id) } } },
+        { $group: { _id: { notice: "$announcement", status: "$status" }, count: { $sum: 1 } } },
+      ]).toArray() : [];
+      result = notices.map((notice) => ({ ...notice, delivery: counts.filter((row) => row._id.notice === notice._id)
+        .map((row) => ({ status: row._id.status, count: row.count })) }));
+    } else if (query.has("ratings")) {
+      const month = dhakaDate(new Date()).slice(0, 7);
+      result = { submitted: actor.profile.lastRatingMonth === month };
+      if (actor.access.accounts) {
+        result.summary = await ops.ratings.aggregate([
+          { $group: { _id: "$month", count: { $sum: 1 }, ...Object.fromEntries(ratingFields.map(([name]) => [name, { $avg: "$" + name }])) } },
+          { $match: { count: { $gte: 3 } } }, { $sort: { _id: -1 } }, { $limit: 12 },
+        ]).toArray();
+        result.comments = await ops.ratings.find({ month: { $in: result.summary.map((item) => item._id) }, comment: { $ne: "" } },
+          { projection: { _id: 0, month: 1, comment: 1 } }).sort({ _id: 1 }).limit(300).toArray();
+      }
+    } else if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
     else if (query.has("inbox")) result = await workspaceInbox(actor, ops);
     else if (query.has("channel")) result = await conversationHistory(actor, ops, query);
     else result = await snapshot(actor, request);
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
+    if (duplicateUsername(error)) return Response.json({ message: "That username is already taken. Choose another." }, { status: 409 });
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });
     if (error instanceof RequestError) return Response.json({ message: error.message }, { status: error.status });
     console.error("Workspace operation failed", error.name);

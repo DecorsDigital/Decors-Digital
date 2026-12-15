@@ -20,6 +20,12 @@ const nextConfig = {
 
   // Configure trailing slash for static hosting
   trailingSlash: true,
+  async headers() {
+    return ["/admin/:path*", "/api/auth/:path*"].map((source) => ({
+      source,
+      headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }],
+    }));
+  },
 
   // Disable server-side features for static export
   experimental: {

@@ -90,3 +90,57 @@
 @media (max-width: 430px) {
   .pair, .rules { grid-template-columns: 1fr; }
 }
+
+.shell {
+  background-image: radial-gradient(ellipse at 47% 5%, #bfdcff8f, transparent 42%),
+    radial-gradient(ellipse at 98% 48%, #d6c6ff80, transparent 47%),
+    radial-gradient(ellipse at 54% 100%, #c8ece89f, transparent 44%);
+}
+.rail {
+  background-image: radial-gradient(ellipse at 3% 5%, #aa91fc70, transparent 54%),
+    radial-gradient(ellipse at 100% 71%, #739ff366, transparent 48%), linear-gradient(142deg, #5c48c4, #362875);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .card {
+    background: #ffffffbd;
+    border-color: #ffffffcc;
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    backdrop-filter: blur(20px) saturate(140%);
+    box-shadow: inset 0 1px 0 #ffffffef, 0 12px 36px #344b751a;
+  }
+  .card :is(input, select) { background-color: #ffffffa6; }
+}
+
+
+.shell {
+  --deep-charcoal: var(--ink);
+  --field-label: #43516a;
+  --link: #4d39b9;
+  --auth-panel: #ffffffbd;
+  --auth-control: #ffffffc7;
+  --auth-subtle: #f3effc;
+  --auth-good: #08765d;
+  --auth-bad: #a52f4a;
+}
+.shell[data-theme="dark"] {
+  --ink: #f1f3fb; --muted: #bac5db; --line: #495674; --link: #c8baff; --field-label: #d5def1;
+  --auth-panel: #20283bea; --auth-control: #171e30; --auth-subtle: #28324a; --auth-good: #9ce6cb; --auth-bad: #ffc0ce;
+  background: radial-gradient(ellipse at 90% 0%, #453363, #141925 70%);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  .shell[data-theme="system"] {
+    --ink: #f1f3fb; --muted: #bac5db; --line: #495674; --link: #c8baff; --field-label: #d5def1;
+    --auth-panel: #20283bea; --auth-control: #171e30; --auth-subtle: #28324a; --auth-good: #9ce6cb; --auth-bad: #ffc0ce;
+    background: radial-gradient(ellipse at 90% 0%, #453363, #141925 70%);
+    color-scheme: dark;
+  }
+}
+.shell :is(a, button, .optional summary, .code span, .step) { color: var(--link); }
+.shell .card { background: var(--auth-panel); border-color: var(--line); box-shadow: inset 0 1px 0 #ffffff29, 0 12px 30px #1420361c; }
+.shell .card label { color: var(--field-label); }
+.shell .card :is(input, select) { background-color: var(--auth-control); color: var(--ink); }
+.shell .card button:not(.next) { background: var(--auth-control); }
+.shell .card :is(.code, .rules, .destination) { background-color: var(--auth-subtle); }
+.shell .card :is(.rules [data-met="true"], [data-match="true"]) { color: var(--auth-good); }
+.shell .card [data-match="false"] { color: var(--auth-bad); }

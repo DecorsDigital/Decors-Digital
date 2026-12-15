@@ -25,7 +25,7 @@ export default function SignInPage() {
     setError("");
     setNeedsConfirmation(false);
     try {
-      await fetch("/api/admin/logout/", { method: "POST" });
+      await fetch("/api/admin/logout/", { method: "POST", cache: "no-store" });
       const result = await signIn("credentials", {
         username: form.get("username"),
         password: form.get("password"),
@@ -37,7 +37,7 @@ export default function SignInPage() {
         setError(messages[result?.error] || "Sign-in failed. Check your credentials and try again.");
         return;
       }
-      const session = await fetch("/api/auth/session/").then((response) => response.json());
+      const session = await fetch("/api/auth/session/", { cache: "no-store", credentials: "same-origin" }).then((response) => response.json());
       if (!session.user?.id) {
         setError("Sign-in did not establish a session. Try again from this page.");
         return;
@@ -53,7 +53,7 @@ export default function SignInPage() {
           }
         }
       }
-      window.location.assign(destination);
+      window.location.replace(destination);
     } catch {
       setError("Sign-in is temporarily unavailable. Try again.");
     } finally {

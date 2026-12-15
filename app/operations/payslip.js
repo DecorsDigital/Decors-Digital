@@ -61,7 +61,7 @@ export function payslip(record) {
   };
 
   doc.addImage(invoiceLogo, "PNG", 51.725, 60.58, 62.611, 55.537);
-  write("Decor's OS", 60.12, 134.18, { bold: true });
+  write("Decor's Digital", 60.12, 134.18, { bold: true });
   write("Jannat Tower, 8B, Road 02, South Khulshi,", 60.12, 146.90, { color: gray });
   write("Chattogram, Bangladesh", 60.12, 159.62, { color: gray });
   write("4225", 60.12, 172.34, { color: gray });
@@ -126,6 +126,6 @@ export function payslip(record) {
   write("i. This document records the approved payroll for the period shown.", 52.56, 503.11);
   write("ii. Payment is made to the employee bank account shown above.", 52.56, 515.83);
   write("Please contact HR for help with payroll or bank details.", 52.56, 556.75);
-  write("Authorized Signature", 52.56, 582.22);
+  write("This is a computer generated e-payroll statement and require no signature", 52.56, 582.22);
   return Buffer.from(doc.output("arraybuffer"));
 }

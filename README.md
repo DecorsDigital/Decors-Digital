@@ -393,9 +393,15 @@ visible to the employee and authorized People staff.
 - In Settings, set scheduled workdays before using the absence colors. The
   calendar shows completed workdays at the configured target (seven hours by
   default), and distinguishes late arrivals, approved leave and absences.
-- Generate payslip invoice on an approved or paid record before sending it.
-  The generated, numbered PDF is stored on the employee's payroll record and
-  emailed as an attachment from the configured workspace sender.
+- Generate the salary invoice on an approved or paid record. Salary email
+  requires confirmed payment. Configure `PAYROLL_HR_EMAIL` and
+  `PAYROLL_NO_REPLY_EMAIL` on the host before sending. The no-reply address
+  must be provisioned to reject or discard inbound messages. Mail clients
+  may still display a Reply button. The sent invoice retains the employee ID
+  and Dhaka send date used for its number.
+- Announcements are visible in the portal immediately. The admin screen
+  sends email in batches and shows delivery status. If the sending tab is
+  closed, use Continue email delivery to process the remaining queue.
 - Email confirmation, payroll delivery and optional time-review email use
   `EMAIL_USER`, `EMAIL_PASS` and optionally `EMAIL_FROM`. Confirmation links
   expire after 24 hours. Set the deployment origin using `NEXTAUTH_URL`; Vercel

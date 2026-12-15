@@ -1,5 +1,7 @@
 .shell, .signin, .loading {
   --ink: #182338;
+  --deep-charcoal: var(--ink);
+  --link: #4d39b9;
   --muted: #57677d;
   --line: #e1e7f0;
   --accent: #5846c6;
@@ -166,16 +168,16 @@
 .profileDetails dt { color: var(--muted); font-size: 12px; }
 .profileDetails dd { margin: 3px 0 0; overflow-wrap: anywhere; }
 .loading { display: grid; place-items: center; padding: 16px; }
-.signin { display: grid; grid-template-columns: minmax(265px, 1fr) minmax(0, 1.5fr); }
-.authBrand { background: linear-gradient(145deg, #6754d6, #45349d 65%, #35276f); color: white; padding: clamp(24px, 5vw, 68px); display: flex; flex-direction: column; justify-content: space-between; gap: 46px; }
+.signin { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.35fr); align-items: center; }
+.authBrand { background: linear-gradient(145deg, #6754d6, #45349d 65%, #35276f); color: white; padding: clamp(24px, 5vw, 68px); display: flex; flex-direction: column; align-self: stretch; justify-content: center; gap: 24px; }
 .authBrand .brand span { background: white; color: var(--accent); }
 .authBrand .brand small, .authBrand p { color: #eee8ff; }
 .authBrand h2 { color: white; font-size: clamp(30px, 5vw, 62px); letter-spacing: -.055em; line-height: 1.04; margin: 0 0 16px; }
 .authBrand p { max-width: 29ch; }
-.authContent { width: min(100%, 760px); align-self: center; margin-inline: auto; padding: clamp(24px, 6vw, 70px); }
-.authContent > p { color: var(--muted); margin: 0 0 22px; }
-.signin a { color: #4d39b9; text-underline-offset: 3px; }
-.signinForm, .authForm { display: grid; gap: 14px; }
+.authContent { width: min(calc(100% - 40px), 480px); align-self: center; margin: 24px auto; padding: clamp(22px, 4vw, 34px); border: 1px solid var(--line); border-radius: 18px; }
+.authContent > p { color: var(--muted); margin: 0 0 16px; }
+.signin a { color: var(--link); text-underline-offset: 3px; }
+.signinForm, .authForm { display: grid; gap: 12px; }
 .signinForm { max-width: 420px; }
 .authForm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .authWide { grid-column: 1 / -1; }
@@ -197,7 +199,8 @@
   .shell input, .shell select, .signin input { font-size: 16px; min-height: 46px; }
   .authBrand { padding: 18px; }
   .authBrand > div:last-child { display: none; }
-  .authContent { align-self: start; }
+  .signin { grid-template-rows: auto 1fr; align-items: start; }
+  .authContent { align-self: start; margin-block: 16px; }
 }
 @media (max-width: 440px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -307,7 +310,7 @@
 .taskMeta dd { margin: 3px 0 0; overflow-wrap: anywhere; }
 .conversation[data-compact="true"] { height: clamp(350px, 65dvh, 660px); }
 .shell[data-theme="dark"] {
-    --ink: #f0f2fa; --muted: #b9c2d8; --line: #3b455e; --surface: #111523; --panel: #1b2133;
+    --link: #c8baff; --ink: #f0f2fa; --muted: #b9c2d8; --line: #3b455e; --surface: #111523; --panel: #1b2133;
     --panel-alt: #232c43; --accent: #6751d1; --accent-soft: #302750; --hover: #322a52; --selection: #d7ccff;
     --faint-line: #303a50; --shadow: none; color-scheme: dark;
     --good-bg: #183b34; --good-ink: #92e4c7; --good-line: #2d6b5b;
@@ -317,7 +320,7 @@
 }
 @media (prefers-color-scheme: dark) {
   .shell[data-theme="system"] {
-    --ink: #f0f2fa; --muted: #b9c2d8; --line: #3b455e; --surface: #111523; --panel: #1b2133;
+    --link: #c8baff; --ink: #f0f2fa; --muted: #b9c2d8; --line: #3b455e; --surface: #111523; --panel: #1b2133;
     --panel-alt: #232c43; --accent: #6751d1; --accent-soft: #302750; --hover: #322a52; --selection: #d7ccff;
     --faint-line: #303a50; --shadow: none; color-scheme: dark;
     --good-bg: #183b34; --good-ink: #92e4c7; --good-line: #2d6b5b;
@@ -422,3 +425,84 @@
 .confirmation .actions { justify-content: end; margin: 20px 0 0; }
 .loading .confirmation button { padding: 8px 14px; }
 @media (max-width: 480px) { .settingsForm > button { justify-self: stretch; } }
+
+.brand strong { white-space: nowrap; }
+.sidebar nav { position: relative; }
+.sidebar nav button { position: relative; }
+.messageCount { margin-inline-start: auto; border-radius: 10px; padding: 1px 6px; background: var(--accent); color: white; font-size: 11px; }
+.shell[data-collapsed="true"] .messageCount { position: absolute; top: 0; right: 0; }
+.settingsForm textarea, .form textarea { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, white); color: var(--ink); font: inherit; }
+.payrollPreview { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.payrollPreview strong { font-size: 20px; }
+
+/* Frosted surfaces preserve the existing workspace layout and theme tokens. */
+.shell, .signin {
+  --glass-surface: color-mix(in srgb, var(--panel, white) 73%, transparent);
+  --glass-control: color-mix(in srgb, var(--panel, white) 83%, transparent);
+  --glass-edge: color-mix(in srgb, var(--line) 75%, white);
+  --glass-highlight: #ffffffb0;
+  background-image: radial-gradient(ellipse at 6% 0%, #b9d9ff60, transparent 43%),
+    radial-gradient(ellipse at 92% 15%, #d5bfff60, transparent 44%),
+    radial-gradient(ellipse at 65% 100%, #b6e9e259, transparent 49%);
+  background-attachment: fixed;
+}
+.shell[data-theme="dark"] {
+  --glass-highlight: #ffffff23;
+  --glass-edge: #53627d;
+  background-image: radial-gradient(ellipse at 8% 0%, #455e9e66, transparent 50%),
+    radial-gradient(ellipse at 92% 22%, #6234824d, transparent 48%);
+}
+@media (prefers-color-scheme: dark) {
+  .shell[data-theme="system"] {
+    --glass-highlight: #ffffff23;
+    --glass-edge: #53627d;
+    background-image: radial-gradient(ellipse at 8% 0%, #455e9e66, transparent 50%),
+      radial-gradient(ellipse at 92% 22%, #6234824d, transparent 48%);
+  }
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .shell :is(.sidebar, .panel, .workday, .inboxPanel, .taskWindow, .confirmation),
+  .signin .authContent {
+    background-color: var(--glass-surface);
+    border-color: var(--glass-edge);
+    -webkit-backdrop-filter: blur(20px) saturate(145%);
+    backdrop-filter: blur(20px) saturate(145%);
+    box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 24px #182a5210;
+  }
+  .shell :is(input, select, textarea, .themeControl, .inbox > summary), .signin input {
+    background-color: var(--glass-control);
+    border-color: var(--glass-edge);
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+  }
+}
+.signin .authBrand {
+  background-image: radial-gradient(ellipse at 5% 10%, #b399ff70, transparent 52%),
+    radial-gradient(ellipse at 95% 66%, #659bda55, transparent 50%), linear-gradient(145deg, #5844be, #33266e);
+}
+
+.shell :is(h3, h4, h5, h6, legend, dt, dd) { color: var(--ink); }
+.shell :is(.panelBody a, .content p a) { color: var(--link); }
+.signin label { color: var(--muted); }
+.signin :is(input, select)::placeholder, .shell :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+.signin:is([data-theme="dark"], [data-theme="system"]) {
+  --auth-dark-ink: #f1f3fb;
+  --auth-dark-surface: #141925;
+}
+.signin[data-theme="dark"] {
+  --ink: var(--auth-dark-ink); --muted: #bac5db; --line: #46536e; --link: #c8baff;
+  --panel: #20283b; --surface: var(--auth-dark-surface); --glass-highlight: #ffffff25; --glass-edge: #52617d;
+  background-image: radial-gradient(ellipse at 95% 8%, #593d8359, transparent 60%);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  .signin[data-theme="system"] {
+    --ink: var(--auth-dark-ink); --muted: #bac5db; --line: #46536e; --link: #c8baff;
+    --panel: #20283b; --surface: var(--auth-dark-surface); --glass-highlight: #ffffff25; --glass-edge: #52617d;
+    background-image: radial-gradient(ellipse at 95% 8%, #593d8359, transparent 60%);
+    color-scheme: dark;
+  }
+}
+.signin :is(input, select) { background-color: var(--glass-control, var(--panel, white)); color: var(--ink); border-color: var(--line); }
+.signin :is(button, .authContent) { background-color: var(--glass-surface, var(--panel, white)); color: var(--ink); }
+.signin .primary { color: white; background-color: var(--accent); }
+.signinOptions input[type="checkbox"] { min-height: 16px; padding: 0; }

@@ -1,3 +1,4 @@
+import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
 import { departments, designations } from "../../../operations/employee.mjs";
 import { employeeId } from "../../../operations/employee-id.mjs";
 import bcrypt from "bcryptjs";
@@ -31,6 +32,8 @@ export async function POST(request) {
   }
   if (!departments.includes(profile.department) || !designations.includes(profile.designation)) return reply("Select a department and employee role.", 400);
   const email = profile.email.toLowerCase();
+  const username = normalizeUsername(data.username);
+  if (!username) return reply(usernameHelp, 400);
   if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) return reply("Enter a valid work email.", 400);
   const date = new Date(profile.joined + "T00:00:00.000Z");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(profile.joined) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== profile.joined) {
@@ -89,8 +92,9 @@ export async function POST(request) {
       }, { $set: { ...verification, confirmationRequiresPassword: recovery, confirmationRequestedAt: now } });
       if (!updated.matchedCount) return reply(submitted, 202);
     } else {
+      if (!await usernameAvailable(db, username)) return reply("That username is already taken. Choose another.", 409);
       await users.insertOne({
-        ...profile, _id: "ops:" + email, employeeId: employeeId({ ...profile, _id: "ops:" + email }), username: email, email,
+        ...profile, _id: "ops:" + email, employeeId: employeeId({ ...profile, _id: "ops:" + email }), username, workspaceUsernameKey: username, email,
         password: await bcrypt.hash(data.password, 12),
         workspaceAccount: true, role: "user", workspaceRole: "employee",
         isActive: false, registrationStatus: "pending", createdAt: now, confirmationRequestedAt: now, ...verification,
@@ -106,6 +110,7 @@ export async function POST(request) {
     }
     return reply(submitted, 202);
   } catch (error) {
+    if (duplicateUsername(error)) return reply("That username is already taken. Choose another.", 409);
     if (error.code === 11000) return reply(submitted, 202);
     console.error("Employee registration failed", error.name);
     return reply("Registration is temporarily unavailable.", 503);

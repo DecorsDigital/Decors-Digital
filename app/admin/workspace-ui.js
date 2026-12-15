@@ -1,7 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
+  Announcements: "M4 10v4h4l9 4V6L8 10H4z M8 14l2 5 M20 9l1-1 M20 15l1 1",
+  Requisition: "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h4",
+  Rating: "M12 3l2.7 5.6 6.3.8-4.6 4.5 1.1 6.3-5.5-3-5.5 3 1.1-6.3L3 9.4l6.3-.8L12 3z",
   Delete: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7",
   Mail: "M3 5h18v14H3z M3 6l9 7 9-7",
   Sidebar: "M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3",
@@ -30,11 +33,21 @@ export function Icon({ name }) {
 }
 
 export function Brand() {
-  return <div className={styles.brand}><img src="/assets/images/logos/decors-os.webp" alt="" width="56" height="56" /><div><strong>Decor's OS</strong><small>Operations workspace</small></div></div>;
+  return <div className={styles.brand}><img src="/assets/images/logos/decors-os.webp" alt="" width="56" height="56" /><div><strong>Decor's OS</strong></div></div>;
+}
+
+export function useAuthTheme() {
+  const [theme, setTheme] = useState("system");
+  useEffect(() => {
+    const saved = localStorage.getItem("decors-workspace-theme");
+    if (saved === "light" || saved === "dark") setTheme(saved);
+  }, []);
+  return theme;
 }
 
 export function AuthFrame({ title, description, children }) {
-  return <main className={styles.signin}>
+  const theme = useAuthTheme();
+  return <main className={styles.signin} data-theme={theme}>
     <aside className={styles.authBrand}>
       <Brand />
       <div><h2>Your team.<br />One workspace.</h2><p>Manage client work, track attendance, and find your HR tools in one place.</p></div>

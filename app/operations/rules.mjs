@@ -1,6 +1,8 @@
 export const roles = ["admin", "hr", "finance", "project-manager", "employee"];
 export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "Completed"];
-export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document"];
+export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document", "Requisition"];
+export const datedRequestTypes = ["Leave", "WFH", "Overtime"];
+export const ratingFields = [["culture", "Work culture"], ["meal", "Meal quality"], ["balance", "Work-life balance"]];
 
 export function permissions(role) {
   return {

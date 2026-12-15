@@ -1,8 +1,9 @@
 "use client";
 
+import { usernameHelp, usernamePattern } from "../../../operations/username.mjs";
 import { departments, designations } from "../../../operations/employee.mjs";
 import { useEffect, useRef, useState } from "react";
-import { Brand } from "../../workspace-ui";
+import { Brand, useAuthTheme } from "../../workspace-ui";
 import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
 import styles from "./signup.module.css";
 
@@ -13,11 +14,12 @@ const steps = [
 ];
 
 const initial = {
-  name: "", email: "", phone: "", countryCode: "+880", designation: "", department: "",
+  name: "", username: "", email: "", phone: "", countryCode: "+880", designation: "", department: "",
   joined: "", address: "", emergencyContact: "", password: "", confirm: "",
 };
 
 export default function EmployeeSignup() {
+  const theme = useAuthTheme();
   const [step, setStep] = useState(0);
   const [values, setValues] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -87,6 +89,11 @@ export default function EmployeeSignup() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const result = await response.json();
+      if (response.status === 409) {
+        go(0);
+        setError(result.message);
+        return;
+      }
       if (!response.ok) throw new Error(result.message);
       moved.current = true;
       setDone(result.message);
@@ -102,7 +109,7 @@ export default function EmployeeSignup() {
     return <label>{label}<input {...bind(name)} {...props} /></label>;
   }
 
-  return <main className={styles.shell}>
+  return <main className={styles.shell} data-theme={theme}>
     <aside className={styles.rail}>
       <Brand />
       <div className={styles.railBody}>
@@ -135,6 +142,8 @@ export default function EmployeeSignup() {
           <p className={styles.intro}>{steps[step][2]}</p>
           <form key={step} onSubmit={submit} className={styles.card}>
             {step === 0 && <>
+              {field("username", "Username", { autoComplete: "username", autoCapitalize: "none", spellCheck: false, maxLength: 30, pattern: usernamePattern, required: true, "aria-describedby": "username-help" })}
+              <small id="username-help">{usernameHelp}</small>
               {field("name", "Full name", { autoComplete: "name", maxLength: 120, required: true })}
               {field("email", "Work email", { type: "email", autoComplete: "email", maxLength: 160, required: true, "aria-describedby": "email-help" })}
               <small id="email-help">Choose an inbox you can access to confirm your account.</small>

@@ -9,7 +9,10 @@ export async function middleware(request) {
   if (workspace ? token?.sub : token?.role === "admin") return NextResponse.next();
   // Legacy finance handlers independently verify their signed cookie.
   if (!workspace && !token && request.cookies.has("admin-token")) return NextResponse.next();
-  return NextResponse.redirect(new URL("/admin/auth/signin/", request.url));
+  return new NextResponse(null, {
+    status: 307,
+    headers: { Location: "/admin/auth/signin/", "Cache-Control": "private, no-store, max-age=0" },
+  });
 }
 
 export const config = { matcher: ["/admin/:path*"] };
