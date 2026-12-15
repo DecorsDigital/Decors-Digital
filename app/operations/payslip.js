@@ -61,7 +61,7 @@ export function payslip(record) {
   };
 
   doc.addImage(invoiceLogo, "PNG", 51.725, 60.58, 62.611, 55.537);
-  write("Decors Ways", 60.12, 134.18, { bold: true });
+  write("Decor's OS", 60.12, 134.18, { bold: true });
   write("Jannat Tower, 8B, Road 02, South Khulshi,", 60.12, 146.90, { color: gray });
   write("Chattogram, Bangladesh", 60.12, 159.62, { color: gray });
   write("4225", 60.12, 172.34, { color: gray });

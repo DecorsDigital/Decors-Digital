@@ -61,7 +61,7 @@ export default function SignInPage() {
     }
   }
 
-  return <AuthFrame title="Sign in to your workspace" description="Use your Decors Ways account to continue.">
+  return <AuthFrame title="Sign in to your workspace" description="Use your Decor's OS account to continue.">
     {busy && <WorkspaceLoader overlay label="Signing in" />}
     <form onSubmit={submit} className={styles.signinForm}>
       <label>Username or work email<input name="username" autoComplete="username" required /></label>

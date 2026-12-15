@@ -8,7 +8,7 @@ import styles from "./signup.module.css";
 
 const steps = [
   ["Contact", "How we’ll reach you", "Use the email address you want HR to associate with your account."],
-  ["Employment", "Your role at Decors Ways", "Enter your job details as they appear in your offer or joining letter."],
+  ["Employment", "Your role at Decor's OS", "Enter your job details as they appear in your offer or joining letter."],
   ["Security", "Set your sign-in password", "Your email confirmation link will be sent after you submit."],
 ];
 

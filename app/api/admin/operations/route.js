@@ -630,9 +630,9 @@ async function mutate(request, actor) {
         const pdf = payslip({ ...payroll, bank, employeeId: employeeNumber, invoiceNumber, generatedAt: now });
         privateInvoicePdf = seal(pdf, "invoice:" + payroll._id);
         const delivery = await sendWorkspaceMail({ to: employee.email,
-          subject: "Decors Ways salary invoice | " + payroll.period,
+          subject: "Decor's OS salary invoice | " + payroll.period,
           text: "Hello,\n\nYour salary invoice for " + payroll.period + " is attached.\n\nInvoice number: " + invoiceNumber +
-            "\nEmployee ID: " + employeeNumber + "\n\nFor questions about this invoice, contact your payroll administrator.\n\nDecors Ways",
+            "\nEmployee ID: " + employeeNumber + "\n\nFor questions about this invoice, contact your payroll administrator.\n\nDecor's OS",
           attachments: [{ filename: "salary-invoice-" + invoiceNumber + ".pdf", content: pdf }],
         });
         if (!delivery.accepted?.length) throw Object.assign(new Error("Recipient not accepted"), { code: "EENVELOPE" });

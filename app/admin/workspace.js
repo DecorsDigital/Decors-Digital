@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
-import { Brand, Icon, WorkspaceLoader } from "./workspace-ui";
+import { Brand, ConfirmationDialog, Icon, WorkspaceLoader } from "./workspace-ui";
 import { WorkspaceInbox, Conversation, TaskWindow } from "./workspace-panels";
 import { departments, designations } from "../operations/employee.mjs";
 import AttendanceMap from "./attendance-map";
@@ -47,14 +47,14 @@ function Expandable({ title, children }) {
   return <details className={styles.expandable}><summary>{title}</summary><div>{children}</div></details>;
 }
 
-function Form({ action, submit, children, label, keepValues = false }) {
-  return <form className={styles.form} onSubmit={async (event) => {
+function Form({ action, submit, children, label, keepValues = false, className = styles.form }) {
+  return <form className={className} onSubmit={async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     const values = Object.fromEntries(data);
     if (data.has("members")) values.members = data.getAll("members");
-    if (data.has("workingDays")) values.workingDays = data.getAll("workingDays");
+    if (action === "attendancePolicy") values.workingDays = data.getAll("workingDays");
     if (await submit({ ...values, action }) && !keepValues) form.reset();
   }}>{children}<button className={styles.primary}>{label}</button></form>;
 }
@@ -70,6 +70,7 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [projectId, setProjectId] = useState("");
   const [taskSearch, setTaskSearch] = useState("");
+  const [confirmation, setConfirmation] = useState(null);
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => setCollapsed(localStorage.getItem("decors-sidebar") === "collapsed"), []);
@@ -169,11 +170,15 @@ export default function Workspace() {
     await signOut({ callbackUrl: "/admin/auth/signin/" });
   }
 
+  const confirmAction = (title, description, label, run, danger = false) => setConfirmation({ title, description, label, run, danger });
+  const confirmLogout = () => confirmAction("Sign out?", "You’ll need to sign in again to access your workspace.", "Sign out", logout);
+  const dialog = confirmation && <ConfirmationDialog confirmation={confirmation} dismiss={() => setConfirmation(null)} />;
+
   if (!data && !error) return <WorkspaceLoader />;
-  if (!data) return <main className={styles.loading}><Panel title="Decors Ways">
+  if (!data) return <main className={styles.loading}><Panel title="Decor's OS">
     <p role={error ? "alert" : "status"}>{error || "Loading your workspace…"}</p>
-    {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={logout}>Sign out</button></>}
-  </Panel></main>;
+    {error && <><button onClick={() => load().then(() => setError("")).catch((failure) => setError(failure.message))}>Retry</button><button onClick={confirmLogout}>Sign out</button></>}
+  </Panel>{dialog}</main>;
 
   const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, ownBankDetails, bankProfiles = [] } = data;
   const banking = new Map(bankProfiles.map((item) => [item._id, item]));
@@ -217,7 +222,7 @@ export default function Workspace() {
       <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} title={name === "Profile" ? "My settings" : name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} /><span className={styles.navLabel}>{name === "Profile" ? "My settings" : name}</span>{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}</button>)}
         {access.finance && <a href="/admin/expenses/" aria-label="Finance tracker" title="Finance tracker"><Icon name="Finance" /><span className={styles.navLabel}>Finance tracker</span><Icon name="Arrow" /></a>}
       </nav>
-      <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div className={styles.navLabel}><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
+      <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div className={styles.navLabel}><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={confirmLogout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
       <header className={styles.header}>
@@ -274,11 +279,8 @@ export default function Workspace() {
                 <Field name="checkIn" label="Check-in (Dhaka time)" type="time" step="1" defaultValue={attendanceTime.format(new Date(entry.checkIn))} />
                 <Field name="checkOut" label="Check-out (optional)" type="time" step="1" required={false} defaultValue={entry.checkOut ? attendanceTime.format(new Date(entry.checkOut)) : ""} />
               </Form>
-              <button type="button" className={styles.danger} onClick={() => {
-                if (window.confirm("Delete the attendance record for " + personName(entry.user) + " on " + entry.day + "?")) {
-                  submit({ action: "deleteAttendance", user: entry.user, day: entry.day, version: entry.updatedAt || entry.createdAt || "" });
-                }
-              }}><Icon name="Delete" />Delete record</button>
+              <button type="button" className={styles.danger} onClick={() => confirmAction("Delete attendance record?", personName(entry.user) + " · " + entry.day + ". This cannot be undone.", "Delete record",
+                () => submit({ action: "deleteAttendance", user: entry.user, day: entry.day, version: entry.updatedAt || entry.createdAt || "" }), true)}><Icon name="Delete" />Delete record</button>
             </Expandable>}
           </>} /></Panel>
         </>}
@@ -406,7 +408,7 @@ export default function Workspace() {
         {tab === "Time" && <>
           <Panel title="Task timer">{timer ? <>
             <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} /></div>
-            <div className={styles.actions}><button className={styles.primary} onClick={() => submit({ action: "stopTimer" })}>Stop and save</button><button onClick={() => window.confirm("Discard this running timer?") && submit({ action: "discardTimer" })}>Discard timer</button></div>
+            <div className={styles.actions}><button className={styles.primary} onClick={() => submit({ action: "stopTimer" })}>Stop and save</button><button onClick={() => confirmAction("Discard running timer?", "The elapsed time will be lost.", "Discard timer", () => submit({ action: "discardTimer" }), true)}>Discard timer</button></div>
           </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name])} /></Form>}</Panel>
           <Panel title="Manual time entry"><Form action="manualTime" submit={submit} label="Submit for admin review">
             <Field name="task" label="Task" options={tasks.filter((item) => item.assignee === me.id || access.accounts).map((item) => [item._id, item.name])} />
@@ -450,11 +452,8 @@ export default function Workspace() {
                   <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{hasPdf ? "Regenerate PDF" : "Generate salary invoice"}</button>}
                 {available && hasPdf && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
                 {available && hasPdf && access.payroll && item.delivery !== "Sending" &&
-                  <button className={styles.danger} onClick={() => {
-                    if (window.confirm("Delete the saved salary invoice PDF? The payroll record and email history will be kept.")) {
-                      void submit({ action: "deletePayslip", id: item._id, revision: item.invoiceRevision ?? null });
-                    }
-                  }}><Icon name="Delete" />Delete PDF</button>}
+                  <button className={styles.danger} onClick={() => confirmAction("Delete salary invoice PDF?", "The payroll record and email history will be kept.", "Delete PDF",
+                    () => submit({ action: "deletePayslip", id: item._id, revision: item.invoiceRevision ?? null }), true)}><Icon name="Delete" />Delete PDF</button>}
                 {available && hasPdf && access.people && !["Sent", "Sending", "Unconfirmed"].includes(item.delivery) &&
                   <button onClick={() => submit({ action: "emailPayslip", id: item._id })}>Email salary invoice</button>}
                 {next && next !== "Paid" && payrollTransition(item.status, next, access) && <button onClick={() => submit({ action: "payrollStatus", id: item._id, status: next })}>{next === "Review" ? "Submit for review" : "Approve and lock"}</button>}
@@ -512,9 +511,7 @@ export default function Workspace() {
             {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
             {access.accounts && person.registrationStatus !== "declined" && <div className={styles.actions}>
               <button onClick={() => submit({ action: "setAccountActive", id: person._id, active: !person.isActive })}>{person.isActive ? "Deactivate" : "Reactivate"}</button>
-              {person.isActive && !person.emailVerifiedAt && <button onClick={() => {
-                if (window.confirm("Confirm that you independently verified this employee's work email.")) submit({ action: "verifyEmail", id: person._id });
-              }}>Mark email verified</button>}
+              {person.isActive && !person.emailVerifiedAt && <button onClick={() => confirmAction("Mark email verified?", "Confirm you independently verified this employee’s work email.", "Mark verified", () => submit({ action: "verifyEmail", id: person._id }))}>Mark email verified</button>}
               {person.emailVerifiedAt && <span>Work email verified</span>}
             </div>}
           </>} /></Panel>
@@ -553,16 +550,25 @@ export default function Workspace() {
             </DetailsReview>
           </Panel>
         </>}
-        {tab === "Settings" && <><Panel title="Attendance policy"><Form action="attendancePolicy" submit={submit} label="Save attendance policy">
-          <Field name="start" label="Office start time in Dhaka" type="time" defaultValue={settings?.start} />
-          <Field name="grace" label="Grace period in minutes" type="number" min="0" max="180" defaultValue={settings?.grace} />
-          <Field name="targetHours" label="Workday target hours" type="number" min="1" max="24" step="0.25" defaultValue={settings?.targetHours || 7} />
-          <Field name="workingDays" label="Scheduled workdays" options={["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, index) => [String(index), name])} multiple required={false} defaultValue={(settings?.workingDays || []).map(String)} />
-        </Form></Panel>
+        {tab === "Settings" && <><Panel title="Attendance policy">
+          <Form key={JSON.stringify(settings)} className={styles.settingsForm} action="attendancePolicy" submit={submit} label="Save attendance policy" keepValues>
+            <div className={styles.settingsGrid}>
+              <Field name="start" label="Office start time (Dhaka)" type="time" defaultValue={settings?.start} />
+              <Field name="grace" label="Grace period (minutes)" type="number" min="0" max="180" defaultValue={settings?.grace} />
+              <Field name="targetHours" label="Daily target (hours)" type="number" min="1" max="24" step="0.25" defaultValue={settings?.targetHours ?? 7} />
+            </div>
+            <fieldset className={styles.workdays}>
+              <legend>Scheduled workdays</legend>
+              <div>{["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name, day) =>
+                <label key={name}><input type="checkbox" name="workingDays" value={day} defaultChecked={settings?.workingDays?.includes(day)} />{name}</label>)}</div>
+              <p>Select the days the attendance calendar should count as scheduled workdays.</p>
+            </fieldset>
+          </Form></Panel>
           <OfficeNetworkSettings key={JSON.stringify(officeNetwork)} policy={officeNetwork} submit={submit} />
         </>}
       </fieldset>
     </main>
+    {dialog}
   </div>;
 }
 
@@ -617,20 +623,21 @@ function OfficeNetworkSettings({ policy, submit }) {
   const currentIp = policy?.currentIp;
   return <Panel title="Office network for attendance">
     <p>Allow clock-in and clock-out only from your office’s public IP. Configure this while connected to the office Wi-Fi with your VPN off.</p>
-    <form className={styles.form} onSubmit={(event) => {
+    <form className={styles.settingsForm} onSubmit={(event) => {
       event.preventDefault();
       void submit({ action: "officeNetwork", enabled, ips });
     }}>
-      <label>Allowed public IP addresses<input value={ips} onChange={(event) => setIps(event.target.value)} maxLength={500} required={enabled}
+      <label className={styles.checkbox}><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+        Restrict clock-in and clock-out</label>
+      <div className={styles.networkFields}><label>Allowed public IP addresses<input value={ips} onChange={(event) => setIps(event.target.value)} maxLength={500} required={enabled}
         aria-describedby="office-network-help" placeholder="IPv4 or IPv6, separated by commas" /></label>
       {currentIp && <button type="button" onClick={() => {
         const existing = ips.split(/[\s,]+/).filter(Boolean);
         if (!existing.includes(currentIp)) setIps([...existing, currentIp].join(", "));
       }}>Add current connection IP</button>}
-      <label className={styles.checkbox}><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
-        Restrict clock-in and clock-out</label>
+      </div>
+      <p id="office-network-help">Use the public address assigned by your ISP. If the office has separate IPv4 and IPv6 addresses, add both.</p>
       <button className={styles.primary}>Save office network</button>
     </form>
-    <p id="office-network-help">Use the address assigned by your ISP. If the office uses separate IPv4 and IPv6 addresses, add both.</p>
   </Panel>;
 }

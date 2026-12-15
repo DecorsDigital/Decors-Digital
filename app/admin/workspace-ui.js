@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
@@ -29,7 +30,7 @@ export function Icon({ name }) {
 }
 
 export function Brand() {
-  return <div className={styles.brand}><img src="/assets/images/logos/decors-ways.webp" alt="" width="40" height="40" /><div><strong>Decors Ways</strong><small>Operations workspace</small></div></div>;
+  return <div className={styles.brand}><img src="/assets/images/logos/decors-os.webp" alt="" width="56" height="56" /><div><strong>Decor's OS</strong><small>Operations workspace</small></div></div>;
 }
 
 export function AuthFrame({ title, description, children }) {
@@ -47,7 +48,29 @@ export function AuthFrame({ title, description, children }) {
 }
 
 export function WorkspaceLoader({ overlay = false, label = "Loading workspace" }) {
-  return <div className={overlay ? styles.loadingOverlay : styles.loading} role="status">
-    <div className={styles.loadingCard}><img src="/assets/images/logos/decors-ways.webp" alt="" width="64" height="64" /><span>{label}</span></div>
+  return <div className={overlay ? styles.loadingOverlay : styles.loading} role="status" aria-label={label}>
+    <img className={styles.loadingLogo} src="/assets/images/logos/decors-os.webp" alt="" width="144" height="144" />
   </div>;
+}
+
+export function ConfirmationDialog({ confirmation, dismiss }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+  return <dialog ref={dialog} className={styles.confirmation} aria-labelledby="confirmation-title"
+    aria-describedby="confirmation-description" onClose={() => {
+      const accepted = dialog.current.returnValue === "confirm";
+      dismiss();
+      if (accepted) void confirmation.run();
+    }}>
+    <form method="dialog">
+      <h2 id="confirmation-title">{confirmation.title}</h2>
+      <p id="confirmation-description">{confirmation.description}</p>
+      <div className={styles.actions}>
+        <button value="cancel" autoFocus>Cancel</button>
+        <button value="confirm" className={confirmation.danger ? styles.danger : styles.primary}>{confirmation.label}</button>
+      </div>
+    </form>
+  </dialog>;
 }

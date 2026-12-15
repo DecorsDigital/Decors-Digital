@@ -23,8 +23,8 @@ export function employeeConfirmationMail(token, recovery = false) {
   const action = recovery ? "Set a password and confirm your email" : "Confirm your work email";
   const instruction = recovery ? "Choose a new password to complete confirmation." : "Open the link and select Confirm email.";
   return {
-    subject: "Decors Ways | Confirm your work email",
-    text: "Welcome to Decors Ways.\n\n" + action + "\n" + link + "\n\n" + instruction +
+    subject: "Decor's OS | Confirm your work email",
+    text: "Welcome to Decor's OS.\n\n" + action + "\n" + link + "\n\n" + instruction +
       "\nYour link expires in 24 hours. After confirmation, your registration goes to the administrator for approval.\n\nIf you did not request this email, you can ignore it.",
   };
 }
