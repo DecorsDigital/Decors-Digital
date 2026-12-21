@@ -9,7 +9,10 @@ export function sendWorkspaceMail(message) {
     greetingTimeout: 6000,
     socketTimeout: 10000,
   });
-  return transport.sendMail({ ...message, from: process.env.EMAIL_FROM || process.env.EMAIL_USER });
+  // Always provide a properly linked HTML alternative; retain a text version
+  // for clients that do not render HTML.
+  const html = message.html || (message.text ? '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6">' + linkifyMail(message.text) + '</div>' : undefined);
+  return transport.sendMail({ ...message, ...(html ? { html } : {}), from: process.env.EMAIL_FROM || process.env.EMAIL_USER });
 }
 
 export function workspaceOrigin() {
@@ -22,20 +25,46 @@ export function employeeConfirmationMail(token, recovery = false) {
   const link = workspaceOrigin() + "/admin/auth/employee-confirm/#" + (recovery ? "recover/" : "") + token;
   const action = recovery ? "Set a password and confirm your email" : "Confirm your work email";
   const instruction = recovery ? "Choose a new password to complete confirmation." : "Open the link and select Confirm email.";
-  return {
-    subject: "Decor's OS | Confirm your work email",
-    text: "Welcome to Decor's OS.\n\n" + action + "\n" + link + "\n\n" + instruction +
-      "\nYour link expires in 24 hours. After confirmation, your registration goes to the administrator for approval.\n\nIf you did not request this email, you can ignore it.",
-  };
+  const text = "Welcome to Decor's OS.\n\n" + action + "\n" + link + "\n\n" + instruction +
+      "\nYour link expires in 24 hours. After confirmation, your registration goes to the administrator for approval.\n\nIf you did not request this email, you can ignore it.";
+  return { subject: "Decor's OS | Confirm your work email", text,
+    html: '<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>' + escapeMail(action) +
+      '</h2><p><a style="display:inline-block;background:#5035a0;color:white;padding:12px 18px;border-radius:8px;text-decoration:none" href="' +
+      escapeMail(link) + '">' + escapeMail(action) + '</a></p><p>' + linkifyMail(text) + '</p></div>' };
+
 }
 
 export const escapeMail = (value) => String(value).replace(/[&<>"']/g, (character) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[character]);
 
+// Escape all content, and turn only http(s) URLs into real HTML anchors.
+// Preserve URL fragments (used by confirmation links) and surrounding punctuation.
+export function linkifyMail(value) {
+  const input = String(value);
+  const matcher = /https?:\/\/[^\s<>"']+/gi;
+  let result = "", offset = 0;
+  for (const match of input.matchAll(matcher)) {
+    result += escapeMail(input.slice(offset, match.index));
+    let url = match[0];
+    let suffix = "";
+    while (/[.,;:!?]$/.test(url) || (url.endsWith(")") && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length)) {
+      suffix = url.slice(-1) + suffix;
+      url = url.slice(0, -1);
+    }
+    try {
+      const parsed = new URL(url);
+      if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) throw new Error("Invalid URL");
+      result += '<a href="' + escapeMail(url) + '" style="color:#5035a0;word-break:break-all">' + escapeMail(url) + '</a>' + escapeMail(suffix);
+    } catch { result += escapeMail(match[0]); }
+    offset = match.index + match[0].length;
+  }
+  return (result + escapeMail(input.slice(offset))).replace(/\r?\n/g, "<br>");
+}
+
 export function announcementMail(title, body) {
   const heading = escapeMail(title);
-  const content = escapeMail(body).replace(/\r?\n/g, "<br>");
+  const content = linkifyMail(body);
   const url = escapeMail(workspaceOrigin() + "/admin/");
   return {
     subject: "Decor’s Digital | " + title.replace(/[\r\n]+/g, " "),

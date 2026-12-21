@@ -125,3 +125,49 @@ test("custom usernames normalize case and use the same syntax in forms and on th
   assert.equal(duplicateUsername({ code: 11000, keyPattern: { workspaceUsernameKey: 1 } }), true);
   assert.equal(Boolean(duplicateUsername({ code: 11000, keyPattern: { _id: 1 } })), false);
 });
+
+test("leadership and creative job designations do not elevate workspace permissions", async () => {
+  const { departments, designations } = await import("../app/operations/employee.mjs");
+  assert.ok(departments.includes("Leadership") && departments.includes("Creative"));
+  for (const title of ["CEO", "Director", "Graphics Designer"]) assert.ok(designations.includes(title));
+  assert.equal(permissions("employee").accounts, false);
+  assert.equal(permissions("employee").finance, false);
+});
+
+test("email URLs remain clickable while arbitrary HTML is escaped", async () => {
+  const { linkifyMail, announcementMail, employeeConfirmationMail } = await import("../app/operations/mail.js");
+  const html = linkifyMail('See https://example.com/path?x=1&y=2#test.\n<script>alert(1)</script>');
+  assert.match(html, /href="https:\/\/example\.com\/path\?x=1&amp;y=2#test"/);
+  assert.ok(html.includes("&lt;script&gt;"));
+  assert.ok(!html.includes("<script>"));
+  const former = process.env.NEXTAUTH_URL;
+  process.env.NEXTAUTH_URL = "https://decorsdigital.com";
+  try {
+    assert.match(announcementMail("Notice", "Visit https://example.com/a").html, /href="https:\/\/example\.com\/a"/);
+    assert.match(employeeConfirmationMail("test-token").html, /href="https:\/\/decorsdigital\.com\/admin\/auth\/employee-confirm\/#test-token"/);
+  } finally {
+    if (former === undefined) delete process.env.NEXTAUTH_URL; else process.env.NEXTAUTH_URL = former;
+  }
+});
+
+test("a profile review request builds an inbox event without duplicate announcements", async () => {
+  const { workspaceInbox, messageScope } = await import("../app/operations/inbox.js");
+  const now = new Date();
+  const review = { _id: "employee-1", name: "Employee", detailReview: { profile: { status: "Pending", requestedAt: now } } };
+  const chain = (rows) => ({ sort() { return this; }, limit() { return this; }, toArray: async () => rows });
+  const collection = (rows = []) => ({ find: () => chain(rows), findOne: async () => null, distinct: async () => [] });
+  const users = { find(filter) { return chain(filter.workspaceAccount && filter.isActive ? [review] : []); } };
+  const actor = { id: "admin", users, access: permissions("admin") };
+  let messageFilter;
+  const ops = { attendance: collection(), requests: collection(), time_entries: collection(),
+    messages: { find(filter) { messageFilter = filter; return chain([{ _id: "msg", sender: "employee-1", senderName: "Employee",
+      channel: "project", room: "project-1", body: "Update", createdAt: now }]); } },
+    inbox: collection(), payroll: collection(), announcements: collection([{ _id: "notice", title: "Office notice", createdAt: now }]),
+    projects: collection([{ _id: "project-1", client: "client-1" }]), tasks: collection() };
+  const rows = await workspaceInbox(actor, ops);
+  assert.equal(rows.filter((item) => item.id.startsWith("details:")).length, 1);
+  assert.equal(rows.filter((item) => item.id === "announcement:notice").length, 1);
+  assert.equal(rows.find((item) => item.id === "message:msg").subject, "project:project-1");
+  assert.ok(messageFilter.$or.some((clause) => clause.participants === "admin"));
+  assert.ok(messageFilter.$or.some((clause) => clause.channel === "project" && clause.room.$in.includes("project-1")));
+});

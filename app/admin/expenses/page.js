@@ -965,6 +965,7 @@ export default function FinancialManagementPage() {
   return (
     <div className="finance-root">
       <FinanceWorkspace
+        showAdminBack={session?.user?.role === "admin"}
         activeTab={activeTab}
         onTab={changeTab}
         onAddIncome={() => addTransaction("income")}

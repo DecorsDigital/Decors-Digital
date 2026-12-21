@@ -447,3 +447,5 @@
   .fin-table tbody tr { border-color:#e1e7f0; }
   .fin-table td.fin-mobile-description,.fin-table td.fin-mobile-actions { border-color:#e8edf4!important; }
 }
+
+.finance-root .fin-admin-return { text-decoration: none; cursor: pointer; }

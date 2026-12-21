@@ -1,2 +1,2 @@
-export const departments = ["Creative", "IT", "Content", "Social Media", "HR"];
-export const designations = ["Creative Director", "IT Developer", "Video Editor", "Copywriter", "Intern", "Social Media Manager", "HR"];
+export const departments = ["Leadership", "Creative", "IT", "Content", "Social Media", "HR"];
+export const designations = ["CEO", "Director", "Creative Director", "Graphics Designer", "IT Developer", "Video Editor", "Copywriter", "Intern", "Social Media Manager", "HR"];

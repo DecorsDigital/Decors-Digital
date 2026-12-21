@@ -70,7 +70,7 @@ export async function POST(request) {
     );
 
     // Create reset URL
-    const resetUrl = `${process.env.NEXTAUTH_URL}/admin/auth/reset-password?token=${resetToken}`;
+    const resetUrl = new URL("/admin/auth/reset-password/?token=" + encodeURIComponent(resetToken), process.env.NEXTAUTH_URL).href;
 
     // Send email
     const transporter = createTransporter();
@@ -79,6 +79,7 @@ export async function POST(request) {
       from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
       to: email,
       subject: "Password Reset Request - Decors Digital Admin",
+      text: "Reset your password: " + resetUrl + "\nThis link expires in 1 hour. If you did not request it, ignore this email.",
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
           <h2 style="color: #4f46e5;">Password Reset Request</h2>
@@ -92,7 +93,7 @@ export async function POST(request) {
             </a>
           </div>
           <p>Or copy and paste this link into your browser:</p>
-          <p style="word-break: break-all; color: #6b7280;">${resetUrl}</p>
+          <p style="word-break: break-all;"><a href="${resetUrl}" style="color:#4f46e5;">${resetUrl}</a></p>
           <p><strong>This link will expire in 1 hour.</strong></p>
           <p>If you didn't request this password reset, please ignore this email.</p>
           <hr style="margin: 30px 0; border: none; border-top: 1px solid #e5e7eb;">

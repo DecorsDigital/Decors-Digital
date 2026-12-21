@@ -4,7 +4,7 @@ import { departments, designations } from "../../../operations/employee.mjs";
 import { employeeId, salaryInvoiceNumber } from "../../../operations/employee-id.mjs";
 import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
-import { markInboxRead, workspaceInbox } from "../../../operations/inbox";
+import { markInboxRead, messageScope, workspaceInbox } from "../../../operations/inbox";
 import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
@@ -51,12 +51,10 @@ function pdfDownload(filename, bytes) {
 }
 
 async function messageUnread(actor, ops) {
-  const [marks, projects] = await Promise.all([
+  const [marks, scope] = await Promise.all([
     ops.message_reads.find({ user: actor.id }).toArray(),
-    ops.projects.find(projectScope(actor), { projection: { _id: 1, client: 1 } }).toArray(),
+    messageScope(actor, ops),
   ]);
-  const rooms = projects.map((project) => project._id);
-  const tasks = await ops.tasks.distinct("_id", { project: { $in: rooms } });
   const read = marks.map((mark) => ({
     ...(mark.channel === "direct" ? { participants: actor.id, sender: mark.room }
       : mark.channel === "team" ? { channel: "team" } : { channel: mark.channel, room: mark.room }),
@@ -64,8 +62,7 @@ async function messageUnread(actor, ops) {
   }));
   return ops.messages.countDocuments({ sender: { $ne: actor.id }, createdAt: { $gt: new Date(Date.now() - 30 * 86400000) },
     ...(read.length ? { $nor: read } : {}),
-    $or: [{ participants: actor.id }, { channel: "team" }, { channel: "project", room: { $in: rooms } },
-      { channel: "task", room: { $in: tasks } }, { channel: "client", room: { $in: projects.map((project) => project.client) } }] }, { limit: 100 });
+    $or: scope }, { limit: 100 });
 }
 
 async function context(request) {
@@ -302,7 +299,7 @@ async function mutate(request, actor) {
       } finally {
         await session.endSession();
       }
-      return Response.json({ announcement });
+      return Response.json({ announcement, remaining: recipients.length });
     }
     case "deliverAnnouncement": {
       check(access.accounts);
@@ -422,6 +419,7 @@ async function mutate(request, actor) {
       const password = field(input.password, 72);
       check(password.length >= 12 && Buffer.byteLength(password) <= 72, "Use a password of 12 to 72 bytes.", 400);
       check(roles.includes(input.role) && input.role !== "admin", "Choose a workspace role.", 400);
+      check(departments.includes(input.department) && designations.includes(input.designation), "Select a department and employee role.", 400);
       const existing = await users.findOne({ $or: [{ username: email }, { email }] });
       const admin = await (await clientPromise).db("decors_digital").collection("admins").findOne({ $or: [{ username: email }, { email }] });
       check(!existing && !admin && email !== process.env.ADMIN_USERNAME, "That account already exists.", 409);

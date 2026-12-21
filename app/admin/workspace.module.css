@@ -253,11 +253,11 @@
 .themeControl svg { position: absolute; left: 10px; top: 13px; color: var(--muted); pointer-events: none; width: 16px; }
 .shell .themeControl select { padding-left: 33px; min-height: 42px; }
 .inbox { position: relative; }
-.shell .inbox summary { display: flex; align-items: center; gap: 8px; min-height: 42px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 8px 11px; list-style: none; font-weight: 650; }
+.shell .inboxTrigger { display: flex; align-items: center; gap: 8px; min-height: 42px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 8px 11px; list-style: none; font-weight: 650; }
 .inbox summary::-webkit-details-marker { display: none; }
 .badge { min-width: 21px; min-height: 21px; padding: 0 5px; border-radius: 999px; display: inline-grid; place-items: center; background: var(--accent); color: #fff; font-size: 11px; }
 .inboxPanel { position: absolute; top: calc(100% + 9px); right: 0; width: min(390px, calc(100vw - 30px)); background: var(--panel); z-index: 20; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 50px #18233829; }
-.inboxHeading { display: flex; align-items: center; justify-content: space-between; padding: 10px 13px; border-bottom: 1px solid var(--line); }
+.inboxHeading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .inboxHeading button, .segment button { min-height: 33px; padding: 5px 9px; font-size: 12px; }
 .segment button[aria-pressed="true"] { color: var(--selection); background: var(--hover); border-color: var(--line); }
 .inboxPanel > .segment { padding: 9px 12px; }
@@ -469,7 +469,7 @@
     backdrop-filter: blur(20px) saturate(145%);
     box-shadow: inset 0 1px 0 var(--glass-highlight), 0 8px 24px #182a5210;
   }
-  .shell :is(input, select, textarea, .themeControl, .inbox > summary), .signin input {
+  .shell :is(input, select, textarea, .themeControl, .inboxTrigger), .signin input {
     background-color: var(--glass-control);
     border-color: var(--glass-edge);
     box-shadow: inset 0 1px 0 var(--glass-highlight);
@@ -506,3 +506,39 @@
 .signin :is(button, .authContent) { background-color: var(--glass-surface, var(--panel, white)); color: var(--ink); }
 .signin .primary { color: white; background-color: var(--accent); }
 .signinOptions input[type="checkbox"] { min-height: 16px; padding: 0; }
+
+
+/* The notification bell is controlled explicitly; incoming messages use an
+   independent right-side toast stack and never open the notification panel. */
+.shell .inboxTrigger[aria-expanded="true"] { border-color: var(--selection); }
+.messagePopups {
+  position: fixed; z-index: 45; right: 18px; top: 88px;
+  width: min(360px, calc(100vw - 36px)); display: grid; gap: 9px;
+  pointer-events: none;
+}
+.messagePopup {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 3px;
+  padding: 8px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--ink); box-shadow: 0 12px 35px #111a352c;
+  border-radius: 14px; animation: toast-in 180ms ease-out;
+}
+.shell .messagePopupMain {
+  display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 10px;
+  background: transparent; border: 0; text-align: left; flex: 1; padding: 6px; min-width: 0;
+  align-items: start; justify-content: start;
+}
+.messagePopupMain strong, .messagePopupMain small, .popupAction { display: block; overflow-wrap: anywhere; }
+.messagePopupMain small { color: var(--muted); line-height: 1.4; font-size: 13px; font-weight: 450; }
+.popupAction { margin-top: 5px; color: var(--selection); font-size: 12px; }
+.shell .popupClose { border: 0; background: transparent; padding: 3px 8px; min-height: 30px; font-size: 20px; }
+.pdfPreview { width: min(1000px, calc(100vw - 24px)); height: min(88dvh, 900px);
+  max-width: none; max-height: none; padding: 0; border-radius: 14px;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); overflow: hidden; }
+.pdfPreview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.pdfPreview::backdrop { background: #111a35a0; }
+.pdfPreviewHeader { padding: 12px 16px; display: flex; justify-content: space-between; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.pdfPreviewHeader small { color: var(--muted); overflow-wrap: anywhere; }
+.pdfPreview iframe { border: 0; width: 100%; height: 100%; background: var(--panel-alt); }
+.pdfPreviewHeader a { display: inline-flex; align-items: center; min-height: 36px; color: var(--selection); padding: 6px 9px; }
+@media(max-width: 600px) { .messagePopups { top: 72px; right: 12px; width: min(340px, calc(100vw - 24px)); } .pdfPreview { height: 88dvh; } }
+@media(prefers-reduced-motion: reduce) { .messagePopup { animation: none; } }

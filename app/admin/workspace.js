@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, ratingFields, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, ConfirmationDialog, Icon, WorkspaceLoader } from "./workspace-ui";
-import { WorkspaceInbox, Conversation, TaskWindow } from "./workspace-panels";
+import { WorkspaceInbox, Conversation, TaskWindow, PdfPreview } from "./workspace-panels";
 import { usernameHelp, usernamePattern } from "../operations/username.mjs";
 import { departments, designations } from "../operations/employee.mjs";
 import AttendanceMap from "./attendance-map";
+import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
 
 const endpoint = "/api/admin/operations/";
@@ -59,7 +60,7 @@ function Form({ action, submit, children, label, keepValues = false, className =
     const values = Object.fromEntries(data);
     if (data.has("members")) values.members = data.getAll("members");
     if (action === "attendancePolicy") values.workingDays = data.getAll("workingDays");
-    if (await submit({ ...values, action }) && !keepValues) form.reset();
+    if (await submit({ ...values, action }, form) && !keepValues) form.reset();
   }}>{children}<button className={styles.primary}>{label}</button></form>;
 }
 
@@ -69,6 +70,10 @@ function Rows({ items, empty, render }) {
 
 export default function Workspace() {
   const [data, setData] = useState(null);
+  const loadVersion = useRef(0);
+  const moreVersion = useRef(0);
+  const attendanceVersion = useRef(0);
+  const [pdfPreview, setPdfPreview] = useState(null);
   const [more, setMore] = useState(null);
   const [requestType, setRequestType] = useState("");
   const [reportMode, setReportMode] = useState("month");
@@ -79,6 +84,7 @@ export default function Workspace() {
   const [tab, setTab] = useState("Overview");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [projectId, setProjectId] = useState("");
   const [taskSearch, setTaskSearch] = useState("");
   const [confirmation, setConfirmation] = useState(null);
@@ -104,56 +110,54 @@ export default function Workspace() {
   }, [notice]);
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
     const response = await fetch(endpoint, { cache: "no-store" });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.message);
-    setData(result);
+    if (!response.ok) {
+      if ([401, 403].includes(response.status) && version === loadVersion.current) {
+        setData(null);
+        setError(result.message || "Sign in to continue.");
+      }
+      throw new Error(result.message);
+    }
+    if (version === loadVersion.current) setData((old) => JSON.stringify(old) === JSON.stringify(result) ? old : result);
   }, []);
 
+  const refreshMore = useCallback(async (section) => {
+    const version = ++moreVersion.current;
+    const query = section === "Rating" ? "ratings" : "announcements";
+    const response = await fetch(endpoint + "?" + query, { cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load " + section.toLowerCase() + ".");
+    const result = await response.json();
+    if (version === moreVersion.current) setMore((old) =>
+      old?.tab === section && JSON.stringify(old.value) === JSON.stringify(result) ? old : { tab: section, value: result });
+  }, []);
+  const hasData = Boolean(data);
   useEffect(() => setMuteMessages(localStorage.getItem("decor-message-badge") === "muted"), []);
-  useEffect(() => {
-    if (!data || !["Announcements", "Rating"].includes(tab)) return;
-    const controller = new AbortController();
-    const query = tab === "Rating" ? "ratings" : "announcements";
-    setMore(null);
-    fetch(endpoint + "?" + query, { cache: "no-store", signal: controller.signal }).then(async (response) => {
-      if (!response.ok) throw new Error("Could not load " + tab.toLowerCase() + ".");
-      setMore({ tab, value: await response.json() });
-    }).catch((failure) => { if (failure.name !== "AbortError") setError(failure.message); });
-    return () => controller.abort();
-  }, [tab, data]);
-  useEffect(() => {
-    if (!data || muteMessages) return;
-    let active = true;
-    async function refreshMessageBadge() {
-      try {
-        const response = await fetch(endpoint + "?messagesUnread=1", { cache: "no-store" });
-        if (response.ok) {
-          const result = await response.json();
-          if (active) setUnread(result.count);
-        }
-      } catch {
-        // Keep the last known count while offline.
-      }
-    }
-    void refreshMessageBadge();
-    const poll = setInterval(() => { if (document.visibilityState === "visible") void refreshMessageBadge(); }, 15000);
-    return () => { active = false; clearInterval(poll); };
-  }, [tab, Boolean(data), muteMessages]);
   useEffect(() => { load().catch((failure) => setError(failure.message)); }, [load]);
-  useEffect(() => {
-    if (tab !== "Attendance") return;
-    const controller = new AbortController();
-    setAttendanceHistory(null);
-    fetch(endpoint + "?attendanceUser=" + encodeURIComponent(attendancePerson), { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message);
-        setAttendanceHistory({ ...result, person: attendancePerson });
-      })
-      .catch((failure) => { if (failure.name !== "AbortError") setError(failure.message); });
-    return () => controller.abort();
-  }, [tab, attendancePerson, data]);
+  useLiveRefresh(load, 6000, hasData);
+
+  const refreshSection = useCallback(() => refreshMore(tab), [refreshMore, tab]);
+  useLiveRefresh(refreshSection, 5000, hasData && ["Announcements", "Rating"].includes(tab));
+
+  const refreshMessageBadge = useCallback(async () => {
+    const response = await fetch(endpoint + "?messagesUnread=1", { cache: "no-store" });
+    if (response.ok) setUnread((await response.json()).count);
+  }, []);
+  useLiveRefresh(refreshMessageBadge, 5000, hasData && !muteMessages);
+  useEffect(() => { if (hasData && !muteMessages) void refreshMessageBadge().catch(() => {}); }, [tab, thread, hasData, muteMessages, refreshMessageBadge]);
+
+  const refreshAttendance = useCallback(async () => {
+    const version = ++attendanceVersion.current;
+    const response = await fetch(endpoint + "?attendanceUser=" + encodeURIComponent(attendancePerson), { cache: "no-store" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    if (version === attendanceVersion.current) setAttendanceHistory((old) => {
+      const next = { ...result, person: attendancePerson };
+      return JSON.stringify(old) === JSON.stringify(next) ? old : next;
+    });
+  }, [attendancePerson]);
+  useLiveRefresh(refreshAttendance, 6000, hasData && tab === "Attendance");
   useEffect(() => {
     const saved = localStorage.getItem("decors-workspace-theme");
     if (["system", "light", "dark"].includes(saved)) setTheme(saved);
@@ -168,7 +172,12 @@ export default function Workspace() {
     setTab(item.tab);
     setNavOpen(false);
     if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
-    if (item.tab === "Messages") setThread(item.subject || "team");
+    if (item.tab === "Messages") {
+      const taskId = item.subject?.startsWith("task:") ? item.subject.slice(5) : "";
+      const task = taskId && data?.tasks.find((entry) => entry._id === taskId);
+      if (task) { setProjectId(task.project); setOpenedTask(task._id); setEditTask(false); setTab("Projects"); }
+      else setThread(item.subject || "team");
+    }
   }
 
   async function submit(input) {
@@ -178,44 +187,61 @@ export default function Workspace() {
       return false;
     }
     setBusy(true);
+    setPublishing(["publishAnnouncement", "deliverAnnouncement"].includes(input.action));
     setError("");
     setNotice("");
+    let announcementPublished = false;
     try {
       const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       });
       if (!response.ok) throw new Error((await response.json()).message);
       if (["payslip", "downloadAttachment", "attendanceReport", "annualPayrollReport"].includes(input.action)) {
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
+        const blob = await response.blob();
+        const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
           || input.filename || "salary-invoice.pdf";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (input.action === "payslip" && input.preview) {
+          setPdfPreview({ blob, filename });
+        } else {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = filename;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
       } else if (["publishAnnouncement", "deliverAnnouncement"].includes(input.action)) {
         const published = await response.json();
         const announcement = published.announcement || input.id;
+        announcementPublished = input.action === "publishAnnouncement";
+        if (announcementPublished) setNotice("Announcement published. Sending emails…");
+        await refreshMore("Announcements").catch(() => {});
+        notifyWorkspaceChanged();
         let remaining = published.remaining ?? 1;
         while (remaining > 0) {
           const delivery = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "deliverAnnouncement", id: announcement }) });
           if (!delivery.ok) throw new Error("The notice is published. Announcement emails are pending; review delivery and continue when ready.");
           ({ remaining } = await delivery.json());
+          await refreshMore("Announcements").catch(() => {});
         }
-        await load();
-        setNotice("Announcement published. Check its email delivery status.");
+        await refreshMore("Announcements").catch(() => {});
+        setNotice(input.action === "publishAnnouncement" ? "Announcement published. Check its email delivery status." : "Announcement email delivery updated.");
       } else if (input.action !== "message") {
-        await load();
+        await load().catch(() => {});
         setNotice(input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
       }
+      notifyWorkspaceChanged();
       return true;
     } catch (failure) {
+      if (["publishAnnouncement", "deliverAnnouncement"].includes(input.action)) await refreshMore("Announcements").catch(() => {});
       if (["emailPayslip", "publishAnnouncement", "deliverAnnouncement"].includes(input.action)) await load().catch(() => {});
+      notifyWorkspaceChanged();
       setError(failure.message);
-      return false;
+      return announcementPublished;
     } finally {
       setBusy(false);
+      setPublishing(false);
     }
   }
 
@@ -285,10 +311,11 @@ export default function Workspace() {
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
           </select></label>
-          <WorkspaceInbox onNavigate={openNotification} />
+          <WorkspaceInbox onNavigate={openNotification} activeThread={tab === "Messages" ? thread : tab === "Projects" && openedTask ? "task:" + openedTask : ""} />
         </div>
       </header>
-      {busy && <WorkspaceLoader overlay />}
+      {busy && !publishing && <WorkspaceLoader overlay />}
+      {pdfPreview && <PdfPreview document={pdfPreview} close={() => setPdfPreview(null)} />}
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {notice && <div className={styles.saveToast} role="status"><span aria-hidden="true">✓</span>{notice}</div>}
       <fieldset disabled={busy} className={styles.body}>
@@ -390,8 +417,11 @@ export default function Workspace() {
           </>} /></Panel>
         </>}
         {tab === "Announcements" && <>
-          {access.accounts && <Panel title="New announcement"><Form action="publishAnnouncement" label="Publish and email employees" className={styles.settingsForm} submit={(values) => {
-            confirmAction("Publish announcement?", "This notice will appear in the portal and be emailed to active employees.", "Publish and send", () => submit(values));
+          {access.accounts && <Panel title="New announcement"><Form action="publishAnnouncement" label="Publish and email employees" className={styles.settingsForm} submit={(values, form) => {
+            confirmAction("Publish announcement?", "This notice will appear in the portal and be emailed to active employees.", "Publish and send", async () => {
+              if (await submit(values)) form.reset();
+            });
+            return false;
           }}>
             <Field name="title" label="Subject" maxLength={140} /><label>Office notice<textarea name="body" required rows={6} maxLength={5000} /></label>
           </Form></Panel>}
@@ -581,7 +611,7 @@ export default function Workspace() {
               <div className={styles.actions}>
                 {available && access.payroll && item.delivery !== "Sending" && bank &&
                   <button onClick={() => submit({ action: "generatePayslip", id: item._id })}>{hasPdf ? "Regenerate PDF" : "Generate salary invoice"}</button>}
-                {available && hasPdf && <button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button>}
+                {available && hasPdf && <><button onClick={() => submit({ action: "payslip", id: item._id, preview: true })}>Preview PDF</button><button onClick={() => submit({ action: "payslip", id: item._id })}>Download PDF</button></>}
                 {available && hasPdf && access.payroll && item.delivery !== "Sending" &&
                   <button className={styles.danger} onClick={() => confirmAction("Delete salary invoice PDF?", "The payroll record and email history will be kept.", "Delete PDF",
                     () => submit({ action: "deletePayslip", id: item._id, revision: item.invoiceRevision ?? null }), true)}><Icon name="Delete" />Delete PDF</button>}
@@ -621,7 +651,7 @@ export default function Workspace() {
         {tab === "People" && <>
           {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
             <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
-            <Field name="designation" label="Designation" /><Field name="department" label="Department" /><Field name="joined" label="Joining date" type="date" />
+            <Field name="designation" label="Employee role" options={designations} /><Field name="department" label="Department" options={departments} /><Field name="joined" label="Joining date" type="date" />
             <Field name="role" label="Role" options={Object.entries(roleNames).filter(([role]) => role !== "admin")} />
             <Field name="password" label="Initial password" type="password" minLength={12} maxLength={72} autoComplete="new-password" />
           </Form></Expandable>}
