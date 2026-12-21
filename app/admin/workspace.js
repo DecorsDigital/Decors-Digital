@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { assigneeIds, teamIds, matchesAssignees, taskReviewer } from "../operations/projects.mjs";
+import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, ratingFields, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, ConfirmationDialog, Icon, WorkspaceLoader } from "./workspace-ui";
@@ -35,13 +37,13 @@ const descriptions = {
 const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", employee: "Employee" };
 
 function Field({ name, label, options, multiple, type = "text", required = true, ...props }) {
-  return <label>{label}{options ? <select name={name} required={required} multiple={multiple} defaultValue={props.defaultValue ?? (multiple ? [] : "")}>
+  return <label>{label}{options ? <select name={name} aria-label={label} required={required} multiple={multiple} defaultValue={props.defaultValue ?? (multiple ? [] : "")}>
     {!multiple && !options.some((option) => Array.isArray(option) && option[0] === "") && <option value="">Select {label.toLowerCase()}</option>}
     {options.map((option) => {
       const [value, text] = Array.isArray(option) ? option : [option, option];
       return <option key={value} value={value}>{text}</option>;
     })}
-  </select> : <input name={name} type={type} required={required} {...props} />}</label>;
+  </select> : <input name={name} aria-label={label} type={type} required={required} {...props} />}</label>;
 }
 
 function Panel({ title, children }) {
@@ -58,7 +60,8 @@ function Form({ action, submit, children, label, keepValues = false, className =
     const form = event.currentTarget;
     const data = new FormData(form);
     const values = Object.fromEntries(data);
-    if (data.has("members")) values.members = data.getAll("members");
+    if (["project", "updateProject"].includes(action)) values.members = data.getAll("members");
+    if (["task", "updateTask"].includes(action)) values.assignees = data.getAll("assignees");
     if (action === "attendancePolicy") values.workingDays = data.getAll("workingDays");
     if (await submit({ ...values, action }, form) && !keepValues) form.reset();
   }}>{children}<button className={styles.primary}>{label}</button></form>;
@@ -86,6 +89,9 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [projectId, setProjectId] = useState("");
+  const [projectDialog, setProjectDialog] = useState("");
+  const [revisionTask, setRevisionTask] = useState(null);
+  const focusProject = useRef({ project: "", task: "" });
   const [taskSearch, setTaskSearch] = useState("");
   const [confirmation, setConfirmation] = useState(null);
   const [navOpen, setNavOpen] = useState(false);
@@ -95,7 +101,7 @@ export default function Workspace() {
   const [openedTask, setOpenedTask] = useState("");
   const [editTask, setEditTask] = useState(false);
   const [projectView, setProjectView] = useState("board");
-  const [assigneeFilter, setAssigneeFilter] = useState("");
+  const [assigneeFilter, setAssigneeFilter] = useState([]);
   const [channelSearch, setChannelSearch] = useState("");
   const [showChannels, setShowChannels] = useState(false);
   const [theme, setTheme] = useState("system");
@@ -111,7 +117,10 @@ export default function Workspace() {
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
-    const response = await fetch(endpoint, { cache: "no-store" });
+    const focus = new URLSearchParams();
+    if (focusProject.current.project) focus.set("focusProject", focusProject.current.project);
+    if (focusProject.current.task) focus.set("focusTask", focusProject.current.task);
+    const response = await fetch(endpoint + (focus.size ? "?" + focus : ""), { cache: "no-store" });
     const result = await response.json();
     if (!response.ok) {
       if ([401, 403].includes(response.status) && version === loadVersion.current) {
@@ -168,14 +177,34 @@ export default function Workspace() {
     localStorage.setItem("decors-workspace-theme", value);
   }
 
+  function openProjectTarget(project, task = "") {
+    focusProject.current = { project, task };
+    setProjectId(project);
+    setOpenedTask(task);
+    setEditTask(false);
+    setAssigneeFilter([]);
+    setTaskSearch("");
+    setTab("Projects");
+    setNavOpen(false);
+    void load().catch((failure) => setError(failure.message));
+  }
+
   function openNotification(item) {
     setTab(item.tab);
     setNavOpen(false);
     if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
+    if (item.tab === "Projects" && item.subject) {
+      const [type, target] = item.subject.split(":");
+      if (type === "project") openProjectTarget(target);
+      else if (type === "task") {
+        const task = data?.tasks.find((entry) => entry._id === target);
+        openProjectTarget(task?.project || "", target);
+      }
+    }
     if (item.tab === "Messages") {
       const taskId = item.subject?.startsWith("task:") ? item.subject.slice(5) : "";
       const task = taskId && data?.tasks.find((entry) => entry._id === taskId);
-      if (task) { setProjectId(task.project); setOpenedTask(task._id); setEditTask(false); setTab("Projects"); }
+      if (task) { openProjectTarget(task.project, task._id); }
       else setThread(item.subject || "team");
     }
   }
@@ -228,6 +257,13 @@ export default function Workspace() {
         await refreshMore("Announcements").catch(() => {});
         setNotice(input.action === "publishAnnouncement" ? "Announcement published. Check its email delivery status." : "Announcement email delivery updated.");
       } else if (input.action !== "message") {
+        if (input.action === "project") {
+          const created = await response.json();
+          if (created.project) {
+            focusProject.current = { project: created.project, task: "" };
+            setProjectId(created.project); setOpenedTask(""); setTaskSearch(""); setAssigneeFilter([]);
+          }
+        }
         await load().catch(() => {});
         setNotice(input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
       }
@@ -266,22 +302,31 @@ export default function Workspace() {
   const pendingDetails = access.accounts ? people.flatMap((person) => ["profile", "bank"].filter((section) => person.detailReview?.[section]?.status === "Pending").map((section) => ({ person, section, review: person.detailReview[section] }))) : [];
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
-  const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || "Team member";
+  const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || projects.find((project) => project.manager === id)?.managerName || (id === "admin" ? "Administrator" : "Team member");
   const todayEntry = attendance.find((entry) => entry.day === today && entry.user === me.id);
   const pending = requests.filter((item) => item.status === "Pending");
-  const myTasks = tasks.filter((task) => task.assignee === me.id && task.status !== "Completed");
-  const project = projects.find((item) => item._id === projectId) || projects[0];
+  const myTasks = tasks.filter((task) => assigneeIds(task).includes(me.id) && task.status !== "Completed");
+  const openedRecord = tasks.find((task) => task._id === openedTask);
+  const project = projects.find((item) => item._id === (openedRecord?.project || projectId)) || projects[0];
   const manages = project && (access.accounts || me.id === project.manager);
   const priorContacts = [...new Map(messages.filter((item) => item.participants && item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
     .map((item) => [item.sender, item.senderName])).entries()];
-  const board = tasks.filter((task) => task.project === project?._id && (!assigneeFilter || task.assignee === assigneeFilter) && task.name.toLowerCase().includes(taskSearch.toLowerCase()));
+  const board = tasks.filter((task) => task.project === project?._id && matchesAssignees(task, assigneeFilter) && (task.name + " " + (task.detail || "")).toLowerCase().includes(taskSearch.toLowerCase()));
   const visibleAttendancePerson = (access.people && people.find((person) => person._id === attendancePerson)) || me;
   const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
   const firstCorrectionDay = firstAttendanceCorrectionDay(today);
   const attendanceReady = attendanceHistory?.person === attendancePerson ? attendanceHistory : null;
   const loggedMinutes = new Map(taskTotals.map((item) => [item._id, item.minutes]));
-  const projectMembers = employeeOptions.filter(([id]) => project?.members.includes(id));
-  const canReviewTask = (task) => manages || (task.supervisor === me.id && task.assignee !== me.id);
+  const managerOptions = [...employeeOptions, ...(!employeeOptions.some(([id]) => id === me.id) ? [[me.id, me.name]] : [])];
+  const projectMembers = managerOptions.filter(([id]) => teamIds(project).includes(id));
+  const canReviewTask = (task) => Boolean(project && taskReviewer(task, project, { id: me.id, access }));
+  const isAssigned = (task) => assigneeIds(task).includes(me.id);
+  const openTask = (task) => { setOpenedTask(task._id); setEditTask(false); setError(""); };
+  const closeTask = () => { setOpenedTask(""); setEditTask(false); if (project) { setProjectId(project._id); focusProject.current = { project: project._id, task: "" }; } };
+  const moveTask = (task, status) => {
+    if (status === "Changes Requested") { setError(""); setRevisionTask(task); }
+    else void submit({ action: "moveTask", id: task._id, status });
+  };
   const taskDraft = tasks.find((task) => task._id === openedTask && task.project === project?._id);
   const chatProjects = projects.map((item) => ["project:" + item._id, item.name]);
   const chatClients = clients.filter((item) => projects.some((project) => project.client === item._id)).map((item) => ["client:" + item._id, item.name]);
@@ -296,7 +341,7 @@ export default function Workspace() {
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
   const tabs = ["Overview", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Rating", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
-  return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed}>
+  return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed} data-workspace-tab={tab}>
     <aside className={styles.sidebar}>
       <div className={styles.sideHeader}><Brand /><button className={styles.collapseSidebar} type="button" aria-controls="workspace-nav" aria-expanded={!collapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => { setCollapsed(!collapsed); localStorage.setItem("decors-sidebar", collapsed ? "expanded" : "collapsed"); }}><Icon name="Sidebar" /></button><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
       <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} aria-label={name === "Messages" && !muteMessages && unread ? "Messages, " + unread + " unread" : name === "Profile" ? "My settings" : name} title={name === "Profile" ? "My settings" : name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} /><span className={styles.navLabel}>{name === "Profile" ? "My settings" : name}</span>{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}{name === "Messages" && !muteMessages && unread > 0 && <span className={styles.messageCount} aria-label={unread + " unread messages"}>{unread >= 100 ? "99+" : unread}</span>}</button>)}
@@ -306,8 +351,13 @@ export default function Workspace() {
     </aside>
     <main className={styles.content}>
       <header className={styles.header}>
-        <div><h1>{tab === "Profile" ? "My settings" : tab}</h1><p>{descriptions[tab]}</p></div>
+        <div><h1>{tab === "Profile" ? "My settings" : tab}</h1>{tab !== "Projects" && <p>{descriptions[tab]}</p>}</div>
         <div className={styles.toolbar}>
+          <GlobalTaskSearch onOpen={openProjectTarget} />
+          {timer && <div className={styles.activeTimer} aria-label="Running task timer">
+            <button type="button" onClick={() => { if (timer.project && timer.task) openProjectTarget(timer.project, timer.task); else setTab("Time"); }} title={timer.title}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /><span className={styles.timerTask}>{timer.title}</span></button>
+            <button type="button" aria-label="Stop and save timer" title="Stop and save timer" onClick={() => submit({ action: "stopTimer" })}><Icon name="Stop" /></button>
+          </div>}
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
           </select></label>
@@ -451,115 +501,116 @@ export default function Workspace() {
             </>} />
           </Panel>}
         </>}
-        {tab === "Projects" && <>
-          {access.projects && <div className={styles.grid}>
-            <Expandable title="New client"><Form action="client" submit={submit} label="Create client"><Field name="name" label="Client name" /></Form></Expandable>
-            <Expandable title="New project"><Form action="project" submit={submit} label="Create project">
-              <Field name="name" label="Project name" /><Field name="client" label="Client" options={clients.map((client) => [client._id, client.name])} />
-              <Field name="description" label="Description" required={false} /><Field name="start" label="Start date" type="date" /><Field name="deadline" label="Due date" type="date" /><Field name="members" label="Team members" options={employeeOptions} multiple required={false} />
-            </Form></Expandable>
-          </div>}
-          <Panel title="Project board">
-            {project ? <>
-              <div className={styles.form}>
-                <label>Project<select value={project._id} onChange={(event) => { setProjectId(event.target.value); setAssigneeFilter(""); setOpenedTask(""); }}>{projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name} / {item.name}</option>)}</select></label>
-                <label>Search tasks<input type="search" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} /></label>
-                <label>Assignee<select value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)}>
-                  <option value="">All assignees</option>{projectMembers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-                </select></label>
-                <div className={styles.segment} aria-label="Project view">
-                  <button aria-pressed={projectView === "board"} onClick={() => setProjectView("board")}>Board</button>
-                  <button aria-pressed={projectView === "list"} onClick={() => setProjectView("list")}>List</button>
-                </div>
+        {tab === "Projects" && <section className={styles.projectWorkspace} aria-label="Project management">
+          <header className={styles.projectTop}>
+            <div className={styles.projectSelector}>
+              <label>Project<select aria-label="Select project" value={project?._id || ""} onChange={(event) => openProjectTarget(event.target.value)}>
+                {!project && <option value="">No projects</option>}
+                {projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name || "Client"} / {item.name}</option>)}
+              </select></label>
+            </div>
+            <div className={styles.actions}>
+              {access.projects && <><button type="button" onClick={() => (setError(""), setProjectDialog("client"))}>New client</button><button type="button" onClick={() => (setError(""), setProjectDialog("project"))}><Icon name="Plus" /> New project</button></>}
+              {manages && <button className={styles.primary} type="button" onClick={() => (setError(""), setProjectDialog("task"))}><Icon name="Plus" /> New task</button>}
+            </div>
+          </header>
+          {project ? <>
+            <div className={styles.projectOverview}>
+              <div><div className={styles.projectBreadcrumb}><span>{clients.find((client) => client._id === project.client)?.name || "Client"}</span><span aria-hidden="true">/</span><span>Projects</span></div>
+                <h2>{project.name}</h2>{project.description && <p>{project.description}</p>}
+                <div className={styles.projectDates}><span className={styles.status} data-status={project.state || "Active"}>{project.state || "Active"}</span><span>{project.start || "Unscheduled"} · Due {project.deadline}</span></div>
               </div>
-              <div className={styles.row}><div><strong>{project.state || "Active"}</strong><p>{project.start || "Start date not set"} · Due {project.deadline}</p></div><button onClick={() => { setThread("project:" + project._id); setTab("Messages"); }}>Project chat</button></div>
-              {project.description && <p>{project.description}</p>}
-              {manages && <details key={project._id}><summary>Edit project details</summary>
-                <Form action="updateProject" keepValues label="Save project" submit={(values) => submit({ ...values, id: project._id, client: project.client })}>
-                  <Field name="name" label="Project name" defaultValue={project.name} />
-                  <Field name="description" label="Description" required={false} defaultValue={project.description} />
-                  <Field name="start" label="Start date" type="date" defaultValue={project.start} />
-                  <Field name="deadline" label="Due date" type="date" defaultValue={project.deadline} />
-                  <Field name="state" label="Project status" defaultValue={project.state || "Active"} options={["Planned", "Active", "On hold", "Completed"]} />
-                </Form>
-              </details>}
-              {manages && <details><summary>Assign a task</summary><TaskForm project={project} projectMembers={projectMembers} submit={submit} /></details>}
-              {projectView === "list" && <div className={styles.taskList} aria-label="Tasks">
-                {board.length ? board.map((task) => <button key={task._id} onClick={() => { setOpenedTask(task._id); setEditTask(false); }}>
-                  <strong>{task.name}</strong><span>{personName(task.assignee)}</span><time>{task.deadline}</time>
-                  <span className={styles.status} data-status={task.status}>{task.status}</span>
-                </button>) : <p>No tasks match these filters.</p>}
-              </div>}
-              {taskDraft && <TaskWindow title={taskDraft.name} close={() => { setOpenedTask(""); setEditTask(false); }}>
-                <div className={styles.taskWindowBody}>
-                  <section className={styles.taskDetails} aria-label="Task details">
-                    {error && <p className={styles.alert} role="alert">{error}</p>}
-                    <div className={styles.row}><span>{project.name}</span>{manages && <button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button>}</div>
-                    {editTask ? <TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
-                      const saved = await submit(values);
-                      if (saved) setEditTask(false);
-                      return saved;
-                    }} /> : <>
-                      <dl className={styles.taskMeta}>
-                        <div><dt>Status</dt><dd><span className={styles.status} data-status={taskDraft.status}>{taskDraft.status}</span></dd></div>
-                        <div><dt>Assignee</dt><dd>{personName(taskDraft.assignee)}</dd></div>
-                        <div><dt>Start date</dt><dd>{taskDraft.start || "Unscheduled"}</dd></div>
-                        <div><dt>Due date</dt><dd>{taskDraft.deadline}</dd></div>
-                        <div><dt>Supervisor</dt><dd>{personName(taskDraft.supervisor || project.manager)}</dd></div>
-                        <div><dt>Priority</dt><dd>{taskDraft.priority}</dd></div>
-                        <div><dt>Logged</dt><dd>{formatDuration(loggedMinutes.get(taskDraft._id) || 0)}</dd></div>
-                        <div><dt>Estimate</dt><dd>{taskDraft.estimate ? formatDuration(taskDraft.estimate) : "No estimate"}</dd></div>
-                      </dl>
-                      <h3>Description</h3><p className={styles.message}>{taskDraft.detail}</p>
-                      <div className={styles.actions}>
-                        {taskDraft.assignee === me.id && !timer && taskDraft.status !== "Completed" && <button onClick={() => submit({ action: "startTimer", task: taskDraft._id })}>Start timer</button>}
-                        {statuses.some((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), taskDraft.assignee === me.id)) &&
-                          <label>Move task<select value="" onChange={(event) => submit({ action: "moveTask", id: taskDraft._id, status: event.target.value })}>
-                            <option disabled value="">Select status</option>
-                            {statuses.filter((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), taskDraft.assignee === me.id)).map((to) => <option key={to}>{to}</option>)}
-                          </select></label>}
-                      </div>
-                    </>}
-                  </section>
-                  <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} compact />
-                </div>
-              </TaskWindow>}
-              {projectView === "board" && <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
-                const column = board.filter((task) => task.status === status);
-                return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes("application/x-decors-task")) event.preventDefault();
-                }} onDrop={(event) => {
-                  event.preventDefault();
-                  const task = board.find((item) => item._id === event.dataTransfer.getData("application/x-decors-task"));
-                  if (task && taskTransition(task.status, status, canReviewTask(task), task.assignee === me.id)) submit({ action: "moveTask", id: task._id, status });
-                }}><h3>{status} <span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
-                  const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), task.assignee === me.id));
-                  return <article draggable={moves.length > 0} onDragStart={(event) => event.dataTransfer.setData("application/x-decors-task", task._id)}>
-                    <button className={styles.taskTitle} onClick={() => { setOpenedTask(task._id); setEditTask(false); }}>{task.name}</button><p className={styles.muted}>{personName(task.assignee)} · {task.priority}</p>
-                    <p className={styles.muted}>{task.start ? "Starts " + task.start + " · " : ""}Due {task.deadline}</p>
-                    <p className={styles.muted}>Supervisor: {personName(task.supervisor || project.manager)}</p>
-                    <p className={styles.muted}>Logged {formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) + " estimated" : ""}</p>
-                    {task.deadline < today && task.status !== "Completed" && <span className={styles.status} data-status="Rejected">Overdue</span>}
-                    <div className={styles.actions}>
-                      
-                      {task.assignee === me.id && task.status !== "Completed" && !timer && <button onClick={() => submit({ action: "startTimer", task: task._id })}>Start timer</button>}
+              <div className={styles.projectPeople}>
+                <div><span className={styles.fieldLabel}>Assignees</span><AvatarStack ids={project.members || []} nameOf={personName} showNames /></div>
+                <div><span className={styles.fieldLabel}>Project manager</span><AvatarStack ids={[project.manager].filter(Boolean)} nameOf={personName} showNames /></div>
+                <div className={styles.actions}>{manages && <button type="button" onClick={() => (setError(""), setProjectDialog("edit"))}>Edit team &amp; details</button>}<button type="button" onClick={() => { setThread("project:" + project._id); setTab("Messages"); }}><Icon name="Messages" /> Chat</button></div>
+              </div>
+            </div>
+            <div className={styles.projectToolbar}>
+              <div className={styles.segment} aria-label="Project view">
+                <button type="button" aria-pressed={projectView === "board"} onClick={() => setProjectView("board")}>Board</button>
+                <button type="button" aria-pressed={projectView === "list"} onClick={() => setProjectView("list")}>List</button>
+              </div>
+              <span className={styles.taskCount}>{board.length} {board.length === 1 ? "task" : "tasks"}</span>
+              <div className={styles.boardSearch}><Icon name="Search" /><input aria-label="Search tasks in project" type="search" placeholder="Search this project" value={taskSearch} onChange={(event) => setTaskSearch(event.target.value)} /></div>
+              <MemberPicker label="Filter assignees" options={projectMembers} value={assigneeFilter} onChange={setAssigneeFilter} placeholder="All assignees" />
+            </div>
+            {projectView === "list" && <div className={styles.taskList} aria-label="Tasks">
+              <div className={styles.taskListHead}><span>Task</span><span>Assignees</span><span>Due date</span><span>Status</span></div>
+              {board.length ? board.map((task) => <button key={task._id} onClick={() => openTask(task)}>
+                <strong>{task.name}</strong><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><time>{task.deadline}</time>
+                <span className={styles.status} data-status={task.status}>{task.status}</span>
+              </button>) : <p className={styles.emptyProject}>No tasks match these filters.</p>}
+            </div>}
+            {taskDraft && <TaskWindow title={taskDraft.name} close={closeTask}>
+              <div className={styles.taskWindowBody}>
+                <section className={styles.taskDetails} aria-label="Task details">
+                  {error && <p className={styles.alert} role="alert">{error}</p>}
+                  <div className={styles.row}><span className={styles.projectBreadcrumb}>{project.name} / Task details</span>{manages && <button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button>}</div>
+                  {editTask ? <TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
+                    const saved = await submit(values);
+                    if (saved) setEditTask(false);
+                    return saved;
+                  }} /> : <>
+                    <dl className={styles.taskMeta}>
+                      <div><dt>Status</dt><dd><span className={styles.status} data-status={taskDraft.status}>{taskDraft.status}</span></dd></div>
+                      <div><dt>Assignees</dt><dd><AvatarStack ids={assigneeIds(taskDraft)} nameOf={personName} showNames /></dd></div>
+                      <div><dt>Start date</dt><dd>{taskDraft.start || "Unscheduled"}</dd></div>
+                      <div><dt>Due date</dt><dd>{taskDraft.deadline}</dd></div>
+                      <div><dt>Supervisor</dt><dd>{personName(taskDraft.supervisor || project.manager)}</dd></div>
+                      <div><dt>Priority</dt><dd><span className={styles.priority} data-priority={taskDraft.priority}>{taskDraft.priority}</span></dd></div>
+                      <div><dt>Time tracked</dt><dd>{formatDuration(loggedMinutes.get(taskDraft._id) || 0)}</dd></div>
+                      <div><dt>Time estimate</dt><dd>{taskDraft.estimate ? formatDuration(taskDraft.estimate) : "Not set"}</dd></div>
+                    </dl>
+                    <div className={styles.taskActions}>
+                      {timer?.task === taskDraft._id ? <button type="button" className={styles.activeTaskTimer} onClick={() => submit({ action: "stopTimer" })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /> Stop &amp; save</button> :
+                        (isAssigned(taskDraft) || access.accounts) && !timer && taskDraft.status !== "Completed" && <button type="button" onClick={() => submit({ action: "startTimer", task: taskDraft._id })}><Icon name="Attendance" /> Start timer</button>}
+                      {statuses.some((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), isAssigned(taskDraft))) &&
+                        <label>Move task<select value="" onChange={(event) => moveTask(taskDraft, event.target.value)}>
+                          <option disabled value="">Select status</option>
+                          {statuses.filter((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), isAssigned(taskDraft))).map((to) => <option key={to}>{to}</option>)}
+                        </select></label>}
+                      {taskDraft.status === "Changes Requested" && isAssigned(taskDraft) && <button className={styles.primary} onClick={() => moveTask(taskDraft, "In Revision")}>Start revision</button>}
                     </div>
-                    {moves.length > 0 && <label>Move task<select value="" onChange={(event) => submit({ action: "moveTask", id: task._id, status: event.target.value })}>
-                      <option value="" disabled>Select status</option>{moves.map((to) => <option key={to}>{to}</option>)}
-                    </select></label>}
-                  </article>;
-                }} /></section>;
-              })}</div>}
-            </> : <p className={styles.muted}>No projects available.</p>}
-          </Panel>
-        </>}
+                    <h3>Description</h3><p className={styles.taskDescription}>{taskDraft.detail}</p>
+                    {taskDraft.revisions?.length > 0 && <section className={styles.revisionHistory}><h3>Revision feedback</h3>{[...taskDraft.revisions].reverse().map((entry, index) => <article key={entry.date + index}><strong>{entry.byName}</strong><time>{dhakaDateLabel(entry.date)}</time><p>{entry.note}</p></article>)}</section>}
+                  </>}
+                </section>
+                <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} compact />
+              </div>
+            </TaskWindow>}
+            {projectView === "board" && <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
+              const column = board.filter((task) => task.status === status);
+              return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("application/x-decors-task")) event.preventDefault();
+              }} onDrop={(event) => {
+                event.preventDefault();
+                const task = board.find((item) => item._id === event.dataTransfer.getData("application/x-decors-task"));
+                if (task && taskTransition(task.status, status, canReviewTask(task), isAssigned(task))) moveTask(task, status);
+              }}><h3>{status}<span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
+                const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), isAssigned(task)));
+                return <article draggable={moves.length > 0} onDragStart={(event) => event.dataTransfer.setData("application/x-decors-task", task._id)}>
+                  <button className={styles.taskTitle} onClick={() => openTask(task)}>{task.name}</button>
+                  <div className={styles.cardMeta}><span className={styles.priority} data-priority={task.priority}>{task.priority}</span><span className={styles.cardDue} data-overdue={task.deadline < today && task.status !== "Completed"}>{task.deadline || "No due date"}</span></div>
+                  {task.revisions?.length > 0 && ["Changes Requested", "In Revision"].includes(task.status) && <p className={styles.cardRevision}>Revision feedback available</p>}
+                  <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime}>{formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
+                  {timer?.task === task._id ? <button className={styles.cardControl} onClick={() => submit({ action: "stopTimer" })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /> Stop</button> :
+                    (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} onClick={() => submit({ action: "startTimer", task: task._id })}><Icon name="Attendance" /> Start timer</button>}
+                  {moves.length > 0 && <select aria-label={"Move " + task.name} className={styles.cardMove} value="" onChange={(event) => moveTask(task, event.target.value)}>
+                    <option value="" disabled>Move task</option>{moves.map((to) => <option key={to}>{to}</option>)}
+                  </select>}
+                </article>;
+              }} /></section>;
+            })}</div>}
+          </> : <div className={styles.emptyProject}><h2>No projects available</h2><p>{access.projects ? "Create a client and project to get started." : "Projects assigned to you will appear here."}</p></div>}
+        </section>}
         {tab === "Time" && <>
           <Panel title="Task timer">{timer ? <>
             <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} /></div>
             <div className={styles.actions}><button className={styles.primary} onClick={() => submit({ action: "stopTimer" })}>Stop and save</button><button onClick={() => confirmAction("Discard running timer?", "The elapsed time will be lost.", "Discard timer", () => submit({ action: "discardTimer" }), true)}>Discard timer</button></div>
           </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name])} /></Form>}</Panel>
           <Panel title="Manual time entry"><Form action="manualTime" submit={submit} label="Submit for admin review">
-            <Field name="task" label="Task" options={tasks.filter((item) => item.assignee === me.id || access.accounts).map((item) => [item._id, item.name])} />
+            <Field name="task" label="Task" options={tasks.filter((item) => assigneeIds(item).includes(me.id) || access.accounts).map((item) => [item._id, item.name])} />
             <Field name="day" label="Work date" type="date" max={today} defaultValue={today} />
             <Field name="hours" label="Hours worked" type="number" min="0.02" max="24" step="0.01" />
             <Field name="detail" label="Reason for manual entry" maxLength={1000} />
@@ -747,6 +798,27 @@ export default function Workspace() {
         </>}
       </fieldset>
     </main>
+    {projectDialog && <ProjectDialog title={projectDialog === "client" ? "New client" : projectDialog === "project" ? "New project" : projectDialog === "edit" ? "Edit project" : "Assign task"} close={() => setProjectDialog("")} wide={projectDialog !== "client"}>
+      {error && <p className={styles.alert} role="alert">{error}</p>}
+      {projectDialog === "client" && <Form action="client" submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} label="Create client"><Field name="name" label="Client name" /></Form>}
+      {["project", "edit"].includes(projectDialog) && <ProjectForm project={projectDialog === "edit" ? project : null} clients={clients} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
+        const saved = await submit(values); if (saved) setProjectDialog(""); return saved;
+      }} />}
+      {projectDialog === "task" && project && <TaskForm project={project} projectMembers={projectMembers} submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} />}
+    </ProjectDialog>}
+    {revisionTask && <ProjectDialog title="Request changes" close={() => setRevisionTask(null)}>
+      <p className={styles.muted}>Send specific feedback to the assignees of <strong>{revisionTask.name}</strong>.</p>
+      {error && <p className={styles.alert} role="alert">{error}</p>}
+      <form className={styles.revisionForm} onSubmit={async (event) => {
+        event.preventDefault();
+        const reason = new FormData(event.currentTarget).get("reason");
+        if (await submit({ action: "moveTask", id: revisionTask._id, status: "Changes Requested", reason })) setRevisionTask(null);
+      }}>
+        <label>What needs to change?<textarea autoFocus name="reason" required maxLength={2000} rows={6} placeholder="Describe the changes needed before approval…" /></label>
+        <AvatarStack ids={assigneeIds(revisionTask)} nameOf={personName} showNames />
+        <div className={styles.actions}><button type="button" onClick={() => setRevisionTask(null)}>Cancel</button><button type="submit" className={styles.primary} disabled={busy}>Send changes</button></div>
+      </form>
+    </ProjectDialog>}
     {dialog}
   </div>;
 }
@@ -769,17 +841,33 @@ function TimerClock({ start }) {
   return <strong className={styles.timer}>{[Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":")}</strong>;
 }
 
+function ProjectForm({ project, clients, employeeOptions, managerOptions, me, submit }) {
+  const manager = project?.manager || me.id;
+  const options = managerOptions.some(([id]) => id === manager) ? managerOptions : [...managerOptions, [manager, project?.managerName || "Current project manager"]];
+  return <Form action={project ? "updateProject" : "project"} className={styles.projectForm} label={project ? "Save project" : "Create project"}
+    submit={(values) => submit({ ...values, ...(project ? { id: project._id, client: project.client } : {}) })}>
+    <Field name="name" label="Project name" defaultValue={project?.name} />
+    {!project && <Field name="client" label="Client" options={clients.map((client) => [client._id, client.name])} />}
+    <label className={styles.fullField}>Description<textarea name="description" rows={3} maxLength={2000} defaultValue={project?.description || ""} /></label>
+    <Field name="start" label="Start date" type="date" defaultValue={project?.start} required={false} />
+    <Field name="deadline" label="Due date" type="date" defaultValue={project?.deadline} />
+    <Field name="manager" label="Project manager" options={options} defaultValue={manager} />
+    <Field name="state" label="Project status" defaultValue={project?.state || "Active"} options={["Planned", "Active", "On hold", "Completed"]} />
+    <MemberPicker name="members" label="Assignees / project team" options={employeeOptions} defaultValue={project?.members || []} placeholder="Select team members" />
+  </Form>;
+}
+
 function TaskForm({ project, projectMembers, task, submit }) {
-  return <Form action={task ? "updateTask" : "task"} label={task ? "Save task" : "Create task"}
+  return <Form action={task ? "updateTask" : "task"} className={styles.projectForm} label={task ? "Save task" : "Create task"}
     submit={(values) => submit({ ...values, project: project._id, ...(task ? { id: task._id } : {}) })}>
     <Field name="name" label="Task title" defaultValue={task?.name} />
-    <Field name="detail" label="Description" maxLength={2000} defaultValue={task?.detail} />
-    <Field name="assignee" label="Assignee" options={projectMembers} defaultValue={task?.assignee} />
+    <label className={styles.fullField}>Description<textarea name="detail" rows={4} required maxLength={2000} defaultValue={task?.detail || ""} /></label>
+    <MemberPicker name="assignees" label="Assignees" options={projectMembers} defaultValue={assigneeIds(task)} />
     <Field name="supervisor" label="Supervisor" options={[["", "Project manager"], ...projectMembers]} required={false} defaultValue={task?.supervisor === project.manager ? "" : task?.supervisor} />
     <Field name="priority" label="Priority" options={["Low", "Normal", "High"]} defaultValue={task?.priority || "Normal"} />
-    <Field name="start" label="Start date" type="date" defaultValue={task?.start || project.start} />
+    <Field name="start" label="Start date" type="date" required={false} defaultValue={task?.start || project.start} />
     <Field name="deadline" label="Due date" type="date" defaultValue={task?.deadline} />
-    <Field name="estimate" label="Estimated hours" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
+    <Field name="estimate" label="Estimated hours (optional)" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
   </Form>;
 }
 
@@ -797,24 +885,29 @@ function DetailsReview({ section, review, submit, firstSave = false, children })
 }
 
 function OfficeNetworkSettings({ policy, submit }) {
-  const [ips, setIps] = useState(policy?.ips?.join("\n") || "");
+  const [ips, setIps] = useState(() => policy?.ips?.length ? [...policy.ips] : [""]);
   const [enabled, setEnabled] = useState(Boolean(policy?.enabled));
   const currentIp = policy?.currentIp;
+  const filled = ips.map((ip) => ip.trim()).filter(Boolean);
   return <Panel title="Office network for attendance">
     <p>{enabled ? "Only the listed public IP addresses can be used to clock in or out." : "With the restriction off, employees can clock in and out from any network."}</p>
     <form className={styles.settingsForm} onSubmit={(event) => {
-      event.preventDefault();
-      void submit({ action: "officeNetwork", enabled, ips });
+      event.preventDefault(); void submit({ action: "officeNetwork", enabled, ips: filled });
     }}>
-      <label className={styles.checkbox}><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
-        Restrict clock-in and clock-out</label>
-      <div className={styles.networkFields}><label>Allowed public IP addresses<textarea rows={4} value={ips} onChange={(event) => setIps(event.target.value)} maxLength={500} required={enabled}
-        aria-describedby="office-network-help" placeholder="Enter one public IP address per line" /></label>
-      {currentIp && <button type="button" disabled={ips.split(/[\s,;]+/).includes(currentIp)} onClick={() => {
-        setIps((previous) => [...previous.split(/[\s,;]+/).filter(Boolean), currentIp].join("\n"));
-      }}>{ips.split(/[\s,;]+/).includes(currentIp) ? "Current IP added" : "Add current connection IP"}</button>}
+      <label className={styles.checkbox}><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Restrict clock-in and clock-out</label>
+      <div className={styles.ipList}><span className={styles.fieldLabel}>Allowed public IP addresses</span>
+        {ips.map((ip, index) => <div className={styles.ipRow} key={index}>
+          <input aria-label={"Allowed public IP " + (index + 1)} placeholder="IPv4 or IPv6 address" value={ip} maxLength={45} onChange={(event) => setIps((prev) => prev.map((value, i) => i === index ? event.target.value : value))} />
+          <button type="button" aria-label={"Remove IP address " + (index + 1)} onClick={() => setIps((prev) => prev.length === 1 ? [""] : prev.filter((_, i) => i !== index))}><Icon name="Delete" /></button>
+        </div>)}
+        <div className={styles.actions}><button type="button" disabled={ips.length >= 10} onClick={() => setIps((prev) => [...prev, ""])}><Icon name="Plus" /> Add IP address</button>
+          {currentIp && <button type="button" disabled={filled.includes(currentIp) || (ips.length >= 10 && filled.length === 10)} onClick={() => setIps((prev) => {
+            const blank = prev.findIndex((value) => !value.trim());
+            return blank >= 0 ? prev.map((value, index) => index === blank ? currentIp : value) : [...prev, currentIp];
+          })}>{filled.includes(currentIp) ? "Current IP added" : "Add current connection IP"}</button>}
+        </div>
       </div>
-      <p id="office-network-help">Enter up to 10 IPv4 or IPv6 addresses, one per line. Save office network to apply changes.</p>
+      <p>Enter up to 10 individual IPv4 or IPv6 addresses. Save to apply changes.</p>
       <button className={styles.primary}>Save office network</button>
     </form>
   </Panel>;

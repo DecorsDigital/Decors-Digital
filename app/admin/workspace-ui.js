@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
+  Search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6",
+  Stop: "M6 6h12v12H6z",
+  Plus: "M12 5v14 M5 12h14",
   Announcements: "M4 10v4h4l9 4V6L8 10H4z M8 14l2 5 M20 9l1-1 M20 15l1 1",
   Requisition: "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h4",
   Rating: "M12 3l2.7 5.6 6.3.8-4.6 4.5 1.1 6.3-5.5-3-5.5 3 1.1-6.3L3 9.4l6.3-.8L12 3z",

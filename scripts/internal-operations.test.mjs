@@ -163,11 +163,56 @@ test("a profile review request builds an inbox event without duplicate announcem
     messages: { find(filter) { messageFilter = filter; return chain([{ _id: "msg", sender: "employee-1", senderName: "Employee",
       channel: "project", room: "project-1", body: "Update", createdAt: now }]); } },
     inbox: collection(), payroll: collection(), announcements: collection([{ _id: "notice", title: "Office notice", createdAt: now }]),
-    projects: collection([{ _id: "project-1", client: "client-1" }]), tasks: collection() };
+    projects: collection([{ _id: "project-1", client: "client-1" }]), tasks: collection(),
+    project_events: collection([{ _id: "assigned", user: "admin", project: "project-1", title: "New project assigned", detail: "Example", subject: "project:project-1", createdAt: now }]) };
   const rows = await workspaceInbox(actor, ops);
   assert.equal(rows.filter((item) => item.id.startsWith("details:")).length, 1);
   assert.equal(rows.filter((item) => item.id === "announcement:notice").length, 1);
   assert.equal(rows.find((item) => item.id === "message:msg").subject, "project:project-1");
+  assert.equal(rows.find((item) => item.id === "project-event:assigned").subject, "project:project-1");
   assert.ok(messageFilter.$or.some((clause) => clause.participants === "admin"));
   assert.ok(messageFilter.$or.some((clause) => clause.channel === "project" && clause.room.$in.includes("project-1")));
+});
+
+
+import { assigneeIds, assignmentIds, matchesAssignees, taskFitsTeam, taskReviewer, teamIds, taskSearchPattern } from "../app/operations/projects.mjs";
+
+test("multi-assignee records preserve legacy task ownership and deduplicate people", () => {
+  assert.deepEqual(assigneeIds({ assignee: "one" }), ["one"]);
+  assert.deepEqual(assigneeIds({ assignee: "old", assignees: ["one", "two", "one"] }), ["one", "two"]);
+  assert.deepEqual(assignmentIds(["one", "two", "one"]), ["one", "two"]);
+  assert.deepEqual(assignmentIds(undefined, "legacy"), ["legacy"]);
+  assert.equal(assignmentIds([{}]), null);
+  assert.equal(assignmentIds(new Array(51).fill("x")), null);
+  assert.equal(matchesAssignees({ assignees: ["one", "two"] }, ["two", "three"]), true);
+  assert.equal(matchesAssignees({ assignee: "one" }, ["three"]), false);
+});
+
+test("all task assignees and supervisors must belong to the selected project", () => {
+  const project = { manager: "manager", members: ["one", "two"] };
+  assert.deepEqual(teamIds(project), ["one", "two", "manager"]);
+  assert.equal(taskFitsTeam({ assignees: ["one", "two"], supervisor: "manager" }, project), true);
+  assert.equal(taskFitsTeam({ assignees: ["one", "outsider"] }, project), false);
+  assert.equal(taskFitsTeam({ assignee: "one", supervisor: "outsider" }, project), false);
+  assert.equal(taskFitsTeam({ assignee: "two" }, { ...project, members: ["one"] }), false);
+  assert.equal(taskReviewer({ assignees: ["one", "two"], supervisor: "two" }, project, { id: "two", access: permissions("employee") }), false);
+  assert.equal(taskReviewer({ assignees: ["one", "two"] }, project, { id: "manager", access: permissions("employee") }), true);
+});
+
+test("revision workflow requires review, then assignee revision, then resubmission", () => {
+  assert.equal(taskTransition("In Review", "Changes Requested", true, false), true);
+  assert.equal(taskTransition("In Review", "Changes Requested", false, true), false);
+  assert.equal(taskTransition("To Do", "Changes Requested", true, false), false);
+  assert.equal(taskTransition("Changes Requested", "In Revision", false, true), true);
+  assert.equal(taskTransition("Changes Requested", "In Revision", false, false), false);
+  assert.equal(taskTransition("Changes Requested", "In Progress", false, true), false);
+  assert.equal(taskTransition("In Revision", "In Review", false, true), true);
+  assert.equal(taskTransition("In Revision", "Completed", true, false), false);
+  assert.equal(taskTransition("In Review", "Completed", true, false), true);
+});
+
+test("global task search is a literal, length-limited pattern", () => {
+  assert.equal(new RegExp(taskSearchPattern("Logo (v2)+"), "i").test("Logo (v2)+"), true);
+  assert.equal(new RegExp(taskSearchPattern(".*")).test("unrelated"), false);
+  assert.equal(taskSearchPattern("x".repeat(150)).length, 100);
 });

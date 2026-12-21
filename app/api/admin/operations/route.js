@@ -6,6 +6,7 @@ import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, messageScope, workspaceInbox } from "../../../operations/inbox";
 import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
+import { assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern } from "../../../operations/projects.mjs";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
@@ -93,7 +94,7 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details", "announcements", "announcement_delivery", "ratings", "message_reads"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details", "announcements", "announcement_delivery", "ratings", "message_reads", "project_events"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
@@ -150,6 +151,13 @@ async function snapshot(actor, request) {
   const { id, users, access } = actor;
   const ops = collections(actor.db);
   const projects = await ops.projects.find(projectScope(actor)).sort({ createdAt: -1 }).limit(100).toArray();
+  const focus = new URL(request.url).searchParams;
+  const focusTask = focus.get("focusTask") ? await ops.tasks.findOne({ _id: field(focus.get("focusTask")) }) : null;
+  const focusProjectId = focusTask?.project || focus.get("focusProject");
+  if (focusProjectId && !projects.some((p) => p._id === focusProjectId)) {
+    const item = await ops.projects.findOne({ _id: field(focusProjectId), ...projectScope(actor) });
+    if (item) projects.unshift(item);
+  }
   const recent = (collection, query, limit = 100, options) => collection.find(query, options).sort({ createdAt: -1, _id: -1 }).limit(limit).toArray();
   const projectIds = projects.map((project) => project._id);
   const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals, officePolicy] = await Promise.all([
@@ -173,6 +181,12 @@ async function snapshot(actor, request) {
     ]).toArray(),
     ops.settings.findOne({ _id: "office-network" }),
   ]);
+  if (focusProjectId && projectIds.includes(focusProjectId)) {
+    const selectedTasks = await recent(ops.tasks, { project: focusProjectId }, 500);
+    const included = new Set(tasks.map((task) => task._id));
+    tasks.push(...selectedTasks.filter((task) => !included.has(task._id)));
+  }
+  if (focusTask && projectIds.includes(focusTask.project) && !tasks.some((t) => t._id === focusTask._id)) tasks.unshift(focusTask);
   const bankIds = access.payroll ? [...new Set([id, ...people.map((person) => person._id), ...payroll.map((item) => item.user)])] : [id];
   const bankProfiles = await ops.bank_details.find({ _id: { $in: bankIds } }, {
     projection: { bankName: 1, lastFour: 1, updatedAt: 1 },
@@ -399,8 +413,8 @@ async function mutate(request, actor) {
     }
     case "officeNetwork": {
       check(access.accounts);
-      check(typeof input.enabled === "boolean" && typeof input.ips === "string", "Enter valid office network settings.", 400);
-      const addresses = [...new Set(input.ips.split(/[\s,;]+/).filter(Boolean).map(normalizeIp))];
+      check(typeof input.enabled === "boolean" && (typeof input.ips === "string" || Array.isArray(input.ips)), "Enter valid office network settings.", 400);
+      const addresses = [...new Set((Array.isArray(input.ips) ? input.ips : input.ips.split(/[\s,;]+/)).filter(Boolean).map(normalizeIp))];
       check(addresses.length <= 10 && addresses.every(Boolean), "Enter up to 10 individual IPv4 or IPv6 addresses.", 400);
       check(!input.enabled || addresses.length, "Add an office public IP before enabling the restriction.", 400);
       check(!input.enabled || requestIp(request), "This deployment could not verify your connection IP. Turn off VPN or Private Relay and try again.", 400);
@@ -581,59 +595,120 @@ async function mutate(request, actor) {
       break;
     case "updateProject":
     case "project": {
-      check(access.projects);
-      const client = await ops.clients.findOne({ _id: field(input.client), ...(access.accounts ? {} : { owner: id }) });
-      check(client);
-      const members = Array.isArray(input.members) ? [...new Set(input.members)] : [];
-      check(members.length <= 50, "Select up to 50 team members.", 400);
-      await Promise.all(members.map(activeUser));
-      const changes = { name: field(input.name), client: client._id, ...planning(),
-        description: typeof input.description === "string" ? input.description.slice(0, 2000).trim() : "",
-        state: ["Planned", "Active", "On hold", "Completed"].includes(input.state) ? input.state : "Active",
-      };
-      if (input.action === "updateProject") {
-        await update(ops.projects, { _id: key(), ...(access.accounts ? {} : { manager: id }) }, changes);
-      } else {
-        await ops.projects.insertOne({ _id: randomUUID(), ...changes, manager: id, members, ...record });
-      }
-      break;
+      const editing = input.action === "updateProject";
+      check(editing || access.projects);
+      const memberList = Array.isArray(input.members) ? assignmentIds(input.members) : null;
+      check(memberList !== null || (editing && input.members === undefined), "Select up to 50 active team members.", 400);
+      const session = actor.client.startSession();
+      let savedProjectId;
+      try {
+        await session.withTransaction(async () => {
+          const old = editing ? await ops.projects.findOne({ _id: key(), ...(access.accounts ? {} : { manager: id }) }, { session }) : null;
+          check(!editing || old);
+          const client = await ops.clients.findOne({ _id: old?.client || field(input.client), ...(!editing && !access.accounts ? { owner: id } : {}) }, { session });
+          check(client);
+          const members = memberList ?? old?.members ?? [];
+          const manager = input.manager || old?.manager || id;
+          const managerProfile = manager === id ? actor.profile : manager !== old?.manager ? await activeUser(manager) : null;
+          await Promise.all(members.filter((member) => !(member === id && access.accounts) && !old?.members?.includes(member)).map(activeUser));
+          const changes = { name: field(input.name), client: client._id, manager, managerName: managerProfile?.name || old?.managerName || "Project manager", members, ...planning(),
+            description: typeof input.description === "string" ? input.description.slice(0, 2000).trim() : "",
+            state: ["Planned", "Active", "On hold", "Completed"].includes(input.state) ? input.state : "Active",
+          };
+          const projectId = old?._id || randomUUID();
+          savedProjectId = projectId;
+          if (old) {
+            // Prevent removal of anyone still assigned to unfinished work.
+            const open = await ops.tasks.find({ project: projectId, status: { $ne: "Completed" } }, { session }).toArray();
+            const reassignDefault = manager !== old.manager && !teamIds(changes).includes(old.manager);
+            check(open.every((task) => taskFitsTeam(reassignDefault && task.supervisor === old.manager ? { ...task, supervisor: manager } : task, changes)),
+              "Reassign unfinished tasks and supervisors before removing team members.", 409);
+            if (reassignDefault) await ops.tasks.updateMany({ project: projectId, status: { $ne: "Completed" }, supervisor: old.manager },
+              { $set: { supervisor: manager, updatedAt: now, updatedBy: id } }, { session });
+            await ops.projects.updateOne({ _id: projectId }, { $set: { ...changes, updatedAt: now, updatedBy: id } }, { session });
+          } else {
+            await ops.projects.insertOne({ _id: projectId, ...changes, ...record }, { session });
+          }
+          const recipients = teamIds(changes).filter((person) => !old || !teamIds(old).includes(person));
+          if (recipients.length) await ops.project_events.insertMany(recipients.map((user) => ({
+            _id: randomUUID(), user, project: projectId, title: old ? "Added to project" : "New project assigned",
+            detail: changes.name, subject: "project:" + projectId, ...record,
+          })), { session });
+        });
+      } finally { await session.endSession(); }
+      return Response.json({ ok: true, project: savedProjectId });
     }
     case "updateTask":
     case "task": {
-      check(access.projects);
-      const project = await ops.projects.findOne({ _id: field(input.project), ...(access.accounts ? {} : { manager: id }) });
-      check(project);
-      await activeUser(input.assignee);
-      check(project.members.includes(input.assignee), "Choose a member of this project.", 400);
-      check(["Low", "Normal", "High"].includes(input.priority), "Choose a task priority.", 400);
-      const supervisor = input.supervisor || project.manager;
-      if (supervisor !== project.manager) {
-        await activeUser(supervisor);
-        check(project.members.includes(supervisor) && supervisor !== input.assignee, "Choose a different team member as supervisor.", 400);
-      }
-      const estimate = input.estimate ? minutes(input.estimate) : null;
-      check(!input.estimate || estimate, "Enter a positive time estimate in hours.", 400);
-      const changes = { name: field(input.name), assignee: input.assignee, supervisor, estimate,
-        detail: field(input.detail, 2000), priority: input.priority, ...planning() };
-      if (input.action === "updateTask") {
-        await update(ops.tasks, { _id: key(), project: project._id }, changes);
-      } else {
-        await ops.tasks.insertOne({ _id: randomUUID(), project: project._id, ...changes, status: "To Do", ...record });
-      }
+      const assignees = assignmentIds(input.assignees, input.assignee);
+      check(assignees?.length, "Select at least one assignee.", 400);
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const project = await ops.projects.findOne({ _id: field(input.project), ...(access.accounts ? {} : { manager: id }) }, { session });
+          check(project);
+          check(assignees.every((person) => teamIds(project).includes(person)), "Assign tasks only to members of this project.", 400);
+          await Promise.all(assignees.map(async (person) => {
+            // Legacy administrator accounts are not stored in the employee collection.
+            if ((person === id && access.accounts) || (person === project.manager && person === "admin")) return;
+            await activeUser(person);
+          }));
+          check(["Low", "Normal", "High"].includes(input.priority), "Choose a task priority.", 400);
+          const supervisor = input.supervisor || project.manager;
+          if (supervisor !== project.manager) {
+            await activeUser(supervisor);
+            check(teamIds(project).includes(supervisor) && !assignees.includes(supervisor), "Choose a separate project team member as supervisor.", 400);
+          }
+          const estimate = input.estimate ? minutes(input.estimate) : null;
+          check(!input.estimate || estimate, "Enter a positive time estimate in hours.", 400);
+          const changes = { name: field(input.name), assignees, assignee: assignees[0], supervisor, estimate,
+            detail: field(input.detail, 2000), priority: input.priority, ...planning() };
+          // The project write serializes team changes against assignment changes.
+          await ops.projects.updateOne({ _id: project._id }, { $inc: { assignmentVersion: 1 } }, { session });
+          const old = input.action === "updateTask" ? await ops.tasks.findOne({ _id: key(), project: project._id }, { session }) : null;
+          check(input.action !== "updateTask" || old);
+          const taskId = old?._id || randomUUID();
+          if (old) await ops.tasks.updateOne({ _id: taskId }, { $set: { ...changes, updatedAt: now, updatedBy: id } }, { session });
+          else await ops.tasks.insertOne({ _id: taskId, project: project._id, ...changes, status: "To Do", ...record }, { session });
+          const recipients = assignees.filter((person) => !old || !assigneeIds(old).includes(person));
+          if (recipients.length) await ops.project_events.insertMany(recipients.map((user) => ({
+            _id: randomUUID(), user, project: project._id, title: "Task assigned", detail: changes.name,
+            subject: "task:" + taskId, ...record,
+          })), { session });
+        });
+      } finally { await session.endSession(); }
       break;
     }
     case "moveTask": {
-      const task = await ops.tasks.findOne({ _id: key() });
-      check(task);
-      const project = await ops.projects.findOne({ _id: task.project, ...projectScope(actor) });
-      check(project);
-      check(taskTransition(task.status, input.status, access.accounts || project.manager === id || (task.supervisor === id && task.assignee !== id), task.assignee === id));
-      await update(ops.tasks, { _id: task._id, status: task.status }, { status: input.status });
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const task = await ops.tasks.findOne({ _id: key() }, { session });
+          check(task);
+          const project = await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }, { session });
+          check(project);
+          check(taskTransition(task.status, input.status, taskReviewer(task, project, actor), assigneeIds(task).includes(id)));
+          const changes = { status: input.status, updatedAt: now, updatedBy: id };
+          const revision = input.status === "Changes Requested" ? { note: field(input.reason, 2000), by: id, byName: actor.name, date: now } : null;
+          const result = await ops.tasks.updateOne({ _id: task._id, status: task.status }, {
+            $set: changes,
+            ...(revision ? { $push: { revisions: { $each: [revision], $slice: -30 } } } : {}),
+          }, { session });
+          check(result.matchedCount, "The task status changed. Try again.", 409);
+          if (revision) {
+            const recipients = assigneeIds(task).filter((person) => teamIds(project).includes(person));
+            if (recipients.length) await ops.project_events.insertMany(recipients.map((user) => ({
+              _id: randomUUID(), user, project: project._id, title: "Changes requested", detail: task.name + ": " + revision.note.slice(0, 140),
+              subject: "task:" + task._id, ...record,
+            })), { session });
+          }
+        });
+      } finally { await session.endSession(); }
       break;
     }
     case "startTimer": {
       const task = await findTask(input.task);
-      check(task.assignee === id || access.accounts);
+      check(assigneeIds(task).includes(id) || access.accounts);
       check(task.status !== "Completed", "This task is already completed.", 400);
       await ops.timers.insertOne({ _id: id, task: task._id, project: task.project, title: task.name, startedAt: now });
       break;
@@ -660,7 +735,7 @@ async function mutate(request, actor) {
       break;
     case "manualTime": {
       const task = await findTask(input.task);
-      check(task.assignee === id || access.accounts);
+      check(assigneeIds(task).includes(id) || access.accounts);
       const day = date(input.day);
       const duration = minutes(input.hours);
       check(day <= today && duration && duration <= 1440, "Enter a past or current date and up to 24 hours.", 400);
@@ -845,6 +920,15 @@ async function handle(request, write) {
     const ops = collections(actor.db);
     let result;
     if (query.has("messagesUnread")) result = { count: await messageUnread(actor, ops) };
+    else if (query.has("searchTasks")) {
+      const pattern = taskSearchPattern(query.get("searchTasks"));
+      const allowed = await ops.projects.find(projectScope(actor), { projection: { _id: 1, name: 1 } }).toArray();
+      const names = new Map(allowed.map((project) => [project._id, project.name]));
+      const rows = pattern ? await ops.tasks.find({ project: { $in: [...names.keys()] },
+        $or: [{ name: { $regex: pattern, $options: "i" } }, { detail: { $regex: pattern, $options: "i" } }] },
+        { projection: { name: 1, project: 1, status: 1, deadline: 1 } }).sort({ updatedAt: -1, createdAt: -1 }).limit(50).toArray() : [];
+      result = rows.map((task) => ({ ...task, projectName: names.get(task.project) }));
+    }
     else if (query.has("announcements")) {
       const notices = await ops.announcements.find({}, { projection: { title: 1, body: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(50).toArray();
       const counts = actor.access.accounts ? await ops.announcement_delivery.aggregate([

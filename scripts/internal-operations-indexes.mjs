@@ -12,6 +12,7 @@ try {
     db.collection("ops_projects").createIndex({ manager: 1, createdAt: -1 }),
     db.collection("ops_projects").createIndex({ members: 1, createdAt: -1 }),
     db.collection("ops_tasks").createIndex({ project: 1, createdAt: -1 }),
+    db.collection("ops_project_events").createIndex({ user: 1, createdAt: -1 }),
     db.collection("ops_payroll").createIndex({ user: 1, status: 1, createdAt: -1 }),
     db.collection("ops_messages").createIndex({ participants: 1, createdAt: -1 }),
     db.collection("ops_messages").createIndex({ channel: 1, room: 1, createdAt: -1 }),

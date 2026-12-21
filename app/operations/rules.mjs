@@ -1,5 +1,5 @@
 export const roles = ["admin", "hr", "finance", "project-manager", "employee"];
-export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "Completed"];
+export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "In Revision", "Completed"];
 export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document", "Requisition"];
 export const datedRequestTypes = ["Leave", "WFH", "Overtime"];
 export const ratingFields = [["culture", "Work culture"], ["meal", "Meal quality"], ["balance", "Work-life balance"]];
@@ -25,10 +25,12 @@ export function firstAttendanceCorrectionDay(today) {
 
 export function taskTransition(from, to, manages, assigned) {
   if (!statuses.includes(to) || from === to || from === "Completed") return false;
-  if (manages) return !["Completed", "Changes Requested"].includes(to) || from === "In Review";
+  if (to === "Changes Requested" || to === "Completed") return manages && from === "In Review";
+  if (to === "In Revision") return (manages || assigned) && from === "Changes Requested";
+  if (manages) return from !== "Changes Requested" || to === "In Revision";
   return assigned && (
-    (["Backlog", "To Do", "Changes Requested"].includes(from) && to === "In Progress") ||
-    (from === "In Progress" && to === "In Review")
+    (["Backlog", "To Do"].includes(from) && to === "In Progress") ||
+    (["In Progress", "In Revision"].includes(from) && to === "In Review")
   );
 }
 

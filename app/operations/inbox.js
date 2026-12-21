@@ -29,11 +29,12 @@ export async function workspaceInbox(actor, ops) {
   const detailFilter = actor.access.accounts
     ? { $or: ["profile", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
     : { _id: actor.id };
-  const [detailAccounts, salaryEmails, announcements] = await Promise.all([
+  const [detailAccounts, salaryEmails, announcements, projectEvents] = await Promise.all([
     actor.users.find({ workspaceAccount: true, isActive: true, ...detailFilter },
       { projection: { name: 1, detailReview: 1 } }).limit(100).toArray(),
     recent(ops.payroll, { user: actor.id, delivery: "Sent" }, "sentAt"),
     recent(ops.announcements, {}),
+    recent(ops.project_events, { user: actor.id, project: { $in: scope.find((clause) => clause.channel === "project").room.$in } }),
   ]);
   const detailEvents = detailAccounts.flatMap((person) => ["profile", "bank"].flatMap((section) => {
     const review = person.detailReview?.[section];
@@ -49,6 +50,8 @@ export async function workspaceInbox(actor, ops) {
   const name = (id) => names.get(id) || "Team member";
   return [
     ...detailEvents,
+    ...projectEvents.map((event) => ({ id: "project-event:" + event._id, date: event.createdAt, title: event.title,
+      detail: event.detail, tab: "Projects", subject: event.subject, important: true })),
     ...announcements.map((item) => ({ id: "announcement:" + item._id, date: item.createdAt, title: item.title, detail: "Office announcement", tab: "Announcements", important: true })),
     ...salaryEmails.map((item) => ({ id: "salary-email:" + item._id, date: item.sentAt, title: "Salary invoice emailed",
       detail: item.period, tab: "Payroll", important: true })),
