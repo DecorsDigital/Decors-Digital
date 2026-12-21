@@ -1,3 +1,4 @@
+import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
 import { reportPdf } from "../../../operations/report-pdf";
 import { departments, designations } from "../../../operations/employee.mjs";
@@ -869,10 +870,12 @@ async function mutate(request, actor) {
       check(message?.attachment, "Attachment unavailable.", 404);
       if (message.channel) await conversationFilter(actor, ops, message.channel, message.room);
       else check(message.participants?.includes(id));
-      return new Response(Buffer.from(message.attachment.data, "base64"), { headers: {
-        "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff",
+      const bytes = Buffer.from(message.attachment.data, "base64");
+      const type = input.preview === true ? attachmentPreviewType(message.attachment.name, bytes) : "application/octet-stream";
+      check(type, "This attachment cannot be previewed safely. You can still download it.", 415);
+      return new Response(bytes, { headers: {
+        "Content-Type": type, "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "attachment; filename=" + encodeURIComponent(message.attachment.name),
-
         "Cache-Control": "private, no-store",
       } });
     }

@@ -54,17 +54,18 @@ function Expandable({ title, children }) {
   return <details className={styles.expandable}><summary>{title}</summary><div>{children}</div></details>;
 }
 
-function Form({ action, submit, children, label, keepValues = false, className = styles.form }) {
+function Form({ action, submit, children, label, keepValues = false, preview = false, className = styles.form }) {
   return <form className={className} onSubmit={async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     const values = Object.fromEntries(data);
+    if (preview && event.nativeEvent.submitter?.value === "preview") values.preview = true;
     if (["project", "updateProject"].includes(action)) values.members = data.getAll("members");
     if (["task", "updateTask"].includes(action)) values.assignees = data.getAll("assignees");
     if (action === "attendancePolicy") values.workingDays = data.getAll("workingDays");
     if (await submit({ ...values, action }, form) && !keepValues) form.reset();
-  }}>{children}<button className={styles.primary}>{label}</button></form>;
+  }}>{children}{preview && <button type="submit" value="preview"><Icon name="Preview" /> Preview PDF</button>}<button type="submit" className={styles.primary}>{label}</button></form>;
 }
 
 function Rows({ items, empty, render }) {
@@ -84,7 +85,21 @@ export default function Workspace() {
   const [muteMessages, setMuteMessages] = useState(false);
   const [payrollSummary, setPayrollSummary] = useState({ basic: 0, additions: 0, deductions: 0 });
   const netDraft = payrollSummary.basic + payrollSummary.additions - payrollSummary.deductions;
-  const [tab, setTab] = useState("Overview");
+  const [tab, setTabState] = useState("Overview");
+  const [navigation, setNavigation] = useState([]);
+  const [scrolled, setScrolled] = useState(false);
+  const [dragId, setDragId] = useState("");
+  const [dropStatus, setDropStatus] = useState("");
+  const dragRef = useRef("");
+  const touchDrag = useRef(null);
+  const boardRef = useRef(null);
+  const projectSelect = useRef(null);
+  useEffect(() => {
+    const update = () => setScrolled(window.scrollY > 28);
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -177,7 +192,34 @@ export default function Workspace() {
     localStorage.setItem("decors-workspace-theme", value);
   }
 
+  function setTab(next) {
+    if (next === tab) return;
+    setNavigation((previous) => [...previous, { tab, projectId, thread }].slice(-30));
+    setTabState(next);
+    setNavOpen(false);
+    window.scrollTo({ top: 0 });
+  }
+
+  function goBack() {
+    const previous = navigation.at(-1);
+    setNavigation((history) => history.slice(0, -1));
+    setOpenedTask(""); setEditTask(false);
+    setTabState(previous?.tab || "Overview");
+    if (previous?.tab === "Projects") {
+      setProjectId(previous.projectId);
+      focusProject.current = { project: previous.projectId, task: "" };
+      setTaskSearch(""); setAssigneeFilter([]);
+      void load().catch((failure) => setError(failure.message));
+    }
+    if (previous?.tab === "Messages") setThread(previous.thread);
+    setNavOpen(false);
+    window.scrollTo({ top: 0 });
+  }
+
   function openProjectTarget(project, task = "") {
+    if (tab === "Projects" && project && project !== (projectId || data?.projects[0]?._id)) {
+      setNavigation((previous) => [...previous, { tab, projectId: projectId || data?.projects[0]?._id, thread }].slice(-30));
+    }
     focusProject.current = { project, task };
     setProjectId(project);
     setOpenedTask(task);
@@ -190,23 +232,25 @@ export default function Workspace() {
   }
 
   function openNotification(item) {
-    setTab(item.tab);
     setNavOpen(false);
-    if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
+    // Project-related notifications navigate directly, avoiding two history entries.
     if (item.tab === "Projects" && item.subject) {
       const [type, target] = item.subject.split(":");
-      if (type === "project") openProjectTarget(target);
-      else if (type === "task") {
+      if (type === "project") { openProjectTarget(target); return; }
+      if (type === "task") {
         const task = data?.tasks.find((entry) => entry._id === target);
-        openProjectTarget(task?.project || "", target);
+        openProjectTarget(task?.project || "", target); return;
       }
     }
     if (item.tab === "Messages") {
       const taskId = item.subject?.startsWith("task:") ? item.subject.slice(5) : "";
       const task = taskId && data?.tasks.find((entry) => entry._id === taskId);
-      if (task) { openProjectTarget(task.project, task._id); }
-      else setThread(item.subject || "team");
+      if (task) { openProjectTarget(task.project, task._id); return; }
+      setThread(item.subject || "team");
     }
+    setTab(item.tab);
+    if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
+
   }
 
   async function submit(input) {
@@ -228,9 +272,10 @@ export default function Workspace() {
       if (["payslip", "downloadAttachment", "attendanceReport", "annualPayrollReport"].includes(input.action)) {
         const blob = await response.blob();
         const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
-          || input.filename || "salary-invoice.pdf";
-        if (input.action === "payslip" && input.preview) {
-          setPdfPreview({ blob, filename });
+          || input.filename || "report.pdf";
+        if (input.preview) {
+          const title = { payslip: "Salary invoice", attendanceReport: "Attendance report", annualPayrollReport: "Annual payroll statement", downloadAttachment: "Attachment" }[input.action];
+          setPdfPreview({ blob, filename, title });
         } else {
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
@@ -327,6 +372,30 @@ export default function Workspace() {
     if (status === "Changes Requested") { setError(""); setRevisionTask(task); }
     else void submit({ action: "moveTask", id: task._id, status });
   };
+  const allowedDrop = (id, status) => {
+    const task = board.find((item) => item._id === id);
+    return Boolean(task && taskTransition(task.status, status, canReviewTask(task), isAssigned(task)));
+  };
+  function resetDrag() { dragRef.current = ""; touchDrag.current = null; setDragId(""); setDropStatus(""); }
+  function startDrag(id) { dragRef.current = id; setDragId(id); }
+  function dropTask(id, status) {
+    const task = board.find((item) => item._id === id);
+    resetDrag();
+    if (task && allowedDrop(id, status)) moveTask(task, status);
+  }
+  function touchMove(event) {
+    const drag = touchDrag.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    if (!drag.active && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 8) return;
+    if (!drag.active) { drag.active = true; startDrag(drag.id); }
+    const box = boardRef.current?.getBoundingClientRect();
+    if (box) {
+      if (event.clientX > box.right - 38) boardRef.current.scrollLeft += 30;
+      else if (event.clientX < box.left + 38) boardRef.current.scrollLeft -= 30;
+    }
+    const status = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-kanban-status]")?.dataset.kanbanStatus || "";
+    setDropStatus(allowedDrop(drag.id, status) ? status : "");
+  }
   const taskDraft = tasks.find((task) => task._id === openedTask && task.project === project?._id);
   const chatProjects = projects.map((item) => ["project:" + item._id, item.name]);
   const chatClients = clients.filter((item) => projects.some((project) => project.client === item._id)).map((item) => ["client:" + item._id, item.name]);
@@ -350,8 +419,16 @@ export default function Workspace() {
       <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div className={styles.navLabel}><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={confirmLogout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
     </aside>
     <main className={styles.content}>
-      <header className={styles.header}>
-        <div><h1>{tab === "Profile" ? "My settings" : tab}</h1>{tab !== "Projects" && <p>{descriptions[tab]}</p>}</div>
+      <header className={styles.header} data-scrolled={scrolled}>
+        <nav className={styles.breadcrumb} aria-label="Breadcrumb">
+          {tab !== "Overview" && <button type="button" className={styles.backButton} onClick={goBack} aria-label="Go back" title="Go back"><Icon name="Back" /></button>}
+          <button type="button" onClick={() => { setTab("Overview"); setOpenedTask(""); }} aria-label="Workspace overview">Workspace</button>
+          <Icon name="Chevron" />
+          {tab === "Projects" && project ? <><button type="button" onClick={() => projectSelect.current?.focus()}>Projects</button><Icon name="Chevron" /><span aria-current="page" title={project.name}>{project.name}</span></> :
+            tab === "Messages" ? <><button type="button" onClick={() => { setThread("team"); setShowChannels(true); }}>Messages</button><Icon name="Chevron" /><span aria-current="page">{chatTitle}</span></> :
+            <span aria-current="page">{tab === "Profile" ? "My settings" : tab}</span>}
+        </nav>
+        <div className={styles.pageHeading}><h1>{tab === "Profile" ? "My settings" : tab}</h1><p>{descriptions[tab]}</p></div>
         <div className={styles.toolbar}>
           <GlobalTaskSearch onOpen={openProjectTarget} />
           {timer && <div className={styles.activeTimer} aria-label="Running task timer">
@@ -401,7 +478,7 @@ export default function Workspace() {
           </Panel>}
           <Panel title="Attendance PDF">
             <label>Report period<select value={reportMode} onChange={(event) => setReportMode(event.target.value)}><option value="month">Monthly</option><option value="custom">Custom date range</option></select></label>
-            <Form key={reportMode} action="attendanceReport" keepValues label="Download attendance PDF"
+            <Form key={reportMode} action="attendanceReport" preview keepValues label="Download attendance PDF"
               submit={(values) => submit({ ...values, user: attendanceEmployee.id })}>
               {reportMode === "month" ? <Field name="month" label="Month" type="month" defaultValue={today.slice(0, 7)} /> : <>
                 <Field name="start" label="Start date" type="date" defaultValue={today.slice(0, 7) + "-01"} />
@@ -504,7 +581,7 @@ export default function Workspace() {
         {tab === "Projects" && <section className={styles.projectWorkspace} aria-label="Project management">
           <header className={styles.projectTop}>
             <div className={styles.projectSelector}>
-              <label>Project<select aria-label="Select project" value={project?._id || ""} onChange={(event) => openProjectTarget(event.target.value)}>
+              <label>Project<select ref={projectSelect} aria-label="Select project" value={project?._id || ""} onChange={(event) => openProjectTarget(event.target.value)}>
                 {!project && <option value="">No projects</option>}
                 {projects.map((item) => <option key={item._id} value={item._id}>{clients.find((client) => client._id === item.client)?.name || "Client"} / {item.name}</option>)}
               </select></label>
@@ -516,7 +593,7 @@ export default function Workspace() {
           </header>
           {project ? <>
             <div className={styles.projectOverview}>
-              <div><div className={styles.projectBreadcrumb}><span>{clients.find((client) => client._id === project.client)?.name || "Client"}</span><span aria-hidden="true">/</span><span>Projects</span></div>
+              <div><div className={styles.projectBreadcrumb}>{clients.find((client) => client._id === project.client)?.name || "Client"}</div>
                 <h2>{project.name}</h2>{project.description && <p>{project.description}</p>}
                 <div className={styles.projectDates}><span className={styles.status} data-status={project.state || "Active"}>{project.state || "Active"}</span><span>{project.start || "Unscheduled"} · Due {project.deadline}</span></div>
               </div>
@@ -542,11 +619,11 @@ export default function Workspace() {
                 <span className={styles.status} data-status={task.status}>{task.status}</span>
               </button>) : <p className={styles.emptyProject}>No tasks match these filters.</p>}
             </div>}
-            {taskDraft && <TaskWindow title={taskDraft.name} close={closeTask}>
+            {taskDraft && <TaskWindow title={taskDraft.name} projectTitle={project.name} close={closeTask}>
               <div className={styles.taskWindowBody}>
                 <section className={styles.taskDetails} aria-label="Task details">
                   {error && <p className={styles.alert} role="alert">{error}</p>}
-                  <div className={styles.row}><span className={styles.projectBreadcrumb}>{project.name} / Task details</span>{manages && <button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button>}</div>
+                  {manages && <div className={styles.row}><span className={styles.fieldLabel}>Task details</span><button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button></div>}
                   {editTask ? <TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
                     const saved = await submit(values);
                     if (saved) setEditTask(false);
@@ -579,18 +656,42 @@ export default function Workspace() {
                 <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} compact />
               </div>
             </TaskWindow>}
-            {projectView === "board" && <div className={styles.board} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
+            {projectView === "board" && <div ref={boardRef} className={styles.board} data-dragging={Boolean(dragId)} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
               const column = board.filter((task) => task.status === status);
-              return <section key={status} data-status={status} aria-label={status} onDragOver={(event) => {
-                if (event.dataTransfer.types.includes("application/x-decors-task")) event.preventDefault();
+              const eligible = Boolean(dragId && allowedDrop(dragId, status));
+              return <section key={status} data-status={status} data-kanban-status={status} data-drop={dropStatus === status && eligible ? "active" : eligible ? "eligible" : undefined} aria-label={status} onDragOver={(event) => {
+                if (!allowedDrop(dragRef.current, status)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDropStatus(status);
+              }} onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) setDropStatus((value) => value === status ? "" : value);
               }} onDrop={(event) => {
                 event.preventDefault();
-                const task = board.find((item) => item._id === event.dataTransfer.getData("application/x-decors-task"));
-                if (task && taskTransition(task.status, status, canReviewTask(task), isAssigned(task))) moveTask(task, status);
+                dropTask(event.dataTransfer.getData("application/x-decors-task") || dragRef.current, status);
               }}><h3>{status}<span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
                 const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), isAssigned(task)));
-                return <article draggable={moves.length > 0} onDragStart={(event) => event.dataTransfer.setData("application/x-decors-task", task._id)}>
-                  <button className={styles.taskTitle} onClick={() => openTask(task)}>{task.name}</button>
+                return <article data-dragged={dragId === task._id} draggable={moves.length > 0} onDragStart={(event) => {
+                  if (!moves.length) { event.preventDefault(); return; }
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("application/x-decors-task", task._id);
+                  event.dataTransfer.setData("text/plain", task._id);
+                  startDrag(task._id);
+                }} onDragEnd={resetDrag}>
+                  <div className={styles.cardHeading}><button className={styles.taskTitle} onClick={() => openTask(task)}>{task.name}</button>
+                    {moves.length > 0 && <span className={styles.dragHandle} draggable title="Drag to move task" aria-label="Drag to move task" role="img"
+                      onPointerDown={(event) => {
+                        if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        touchDrag.current = { id: task._id, pointer: event.pointerId, x: event.clientX, y: event.clientY, active: false };
+                      }} onPointerMove={touchMove} onPointerCancel={resetDrag} onPointerUp={(event) => {
+                        const drag = touchDrag.current;
+                        if (drag?.active) {
+                          const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-kanban-status]");
+                          dropTask(drag.id, target?.dataset.kanbanStatus || "");
+                        } else resetDrag();
+                      }}><Icon name="Grip" /></span>}
+                  </div>
                   <div className={styles.cardMeta}><span className={styles.priority} data-priority={task.priority}>{task.priority}</span><span className={styles.cardDue} data-overdue={task.deadline < today && task.status !== "Completed"}>{task.deadline || "No due date"}</span></div>
                   {task.revisions?.length > 0 && ["Changes Requested", "In Revision"].includes(task.status) && <p className={styles.cardRevision}>Revision feedback available</p>}
                   <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime}>{formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
@@ -644,7 +745,7 @@ export default function Workspace() {
             <Field name="reason" label="Adjustment reason" required={false} />
             <div className={styles.payrollPreview}><span>Estimated net pay</span><strong>{bdt.format(netDraft)}</strong></div>
           </Form></Panel>}
-          {access.accounts && <Panel title="Annual payroll statements"><Form action="annualPayrollReport" submit={submit} keepValues label="Download annual statement">
+          {access.accounts && <Panel title="Annual payroll statements"><Form action="annualPayrollReport" submit={submit} preview keepValues label="Download annual statement">
             <Field name="year" label="Year" inputMode="numeric" pattern="[0-9]{4}" defaultValue={today.slice(0, 4)} />
             <Field name="user" label="Employee" options={[["", "All employees"], ...people.filter((person) => !["pending", "declined"].includes(person.registrationStatus)).map((person) => [person._id, person.name])]} required={false} />
           </Form></Panel>}

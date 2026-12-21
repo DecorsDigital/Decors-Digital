@@ -216,3 +216,17 @@ test("global task search is a literal, length-limited pattern", () => {
   assert.equal(new RegExp(taskSearchPattern(".*")).test("unrelated"), false);
   assert.equal(taskSearchPattern("x".repeat(150)).length, 100);
 });
+
+test("attachment previews allow only safe types verified by content", async () => {
+  const { attachmentPreviewType } = await import("../app/operations/attachment-preview.mjs");
+  const bytes = (text) => Buffer.from(text);
+  assert.equal(attachmentPreviewType("logo.png", Buffer.from([137,80,78,71,13,10,26,10])), "image/png");
+  assert.equal(attachmentPreviewType("photo.jpg", Buffer.from([255,216,255,0])), "image/jpeg");
+  assert.equal(attachmentPreviewType("photo.webp", bytes("RIFF0000WEBP")), "image/webp");
+  assert.equal(attachmentPreviewType("report.pdf", bytes("%PDF-1.7")), "application/pdf");
+  assert.equal(attachmentPreviewType("notes.txt", bytes("<script>alert(1)</script>")), "text/plain; charset=utf-8");
+  assert.equal(attachmentPreviewType("fake.png", bytes("<html>test</html>")), null);
+  assert.equal(attachmentPreviewType("fake.pdf", bytes("<html>test</html>")), null);
+  assert.equal(attachmentPreviewType("file.svg", bytes("<svg/>")), null);
+  assert.equal(attachmentPreviewType("file.csv", Buffer.from([0, 255])), null);
+});

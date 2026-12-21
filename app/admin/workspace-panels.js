@@ -212,6 +212,7 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
   const history = useRef(null);
   const fileInput = useRef(null);
   const follow = useRef(true);
+  const sending = useRef(false);
   const newest = rows[0]?._id;
   useLayoutEffect(() => {
     if (follow.current && history.current) history.current.scrollTop = history.current.scrollHeight;
@@ -219,8 +220,10 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
 
   async function send(event) {
     event.preventDefault();
-    if (busy || (!body.trim() && !file)) return;
+    if (busy || sending.current || (!body.trim() && !file)) return;
     if (file?.size > 1048576) { await submit({ fileError: true }); return; }
+    sending.current = true;
+    try {
     let attachment;
     if (file?.size) {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -240,6 +243,7 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
       await refresh();
       notifyWorkspaceChanged();
     }
+    } finally { sending.current = false; }
   }
 
   return <section className={styles.conversation} data-compact={compact} aria-label={title}>
@@ -254,26 +258,36 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
         <div><div className={styles.chatMeta}><strong>{message.sender === me.id ? "You" : message.senderName}</strong>
           <time dateTime={message.createdAt}>{timestamp.format(new Date(message.createdAt))}</time></div>
           {message.body && <p>{message.body}</p>}
-          {message.attachment && <button onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name })}>
-            <Icon name="Attachment" />{message.attachment.name}</button>}
+          {message.attachment && <div className={styles.attachmentCard}>
+            <button type="button" className={styles.attachmentPreview} title={"Preview " + message.attachment.name} onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name, preview: true })}>
+              <Icon name="Attachment" /><span>{message.attachment.name}<small>Preview file</small></span><Icon name="Preview" />
+            </button>
+            <button type="button" title={"Download " + message.attachment.name} aria-label={"Download " + message.attachment.name}
+              onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name })}><Icon name="Download" /></button>
+          </div>}
         </div>
       </article>)}
     </div>
     <form className={styles.composer} onSubmit={send}>
       <textarea aria-label={compact ? "Write a task comment" : "Write a message"} placeholder={compact ? "Write a comment…" : "Write a message…"}
         rows={2} maxLength={4000} value={body} onChange={(event) => setBody(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.form.requestSubmit(); }} />
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          if (!event.repeat && !busy && !sending.current && (body.trim() || file)) event.currentTarget.form?.requestSubmit();
+        }} />
       <div className={styles.composerFooter}>
         <input ref={fileInput} type="file" hidden tabIndex={-1} accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" onChange={(event) => setFile(event.target.files[0] || null)} />
         <button type="button" onClick={() => fileInput.current.click()} title="Attach file, up to 1 MB" aria-label="Attach file"><Icon name="Attachment" /></button>
         {file && <button type="button" className={styles.fileChip} title="Remove attachment" onClick={() => { setFile(null); fileInput.current.value = ""; }}>{file.name} ×</button>}
         <button className={styles.primary} type="submit" disabled={busy || (!body.trim() && !file)}>{compact ? "Comment" : "Send"} <Icon name="Arrow" /></button>
       </div>
+      <small className={styles.composerHint}>Enter to send · Shift+Enter for a new line</small>
     </form>
   </section>;
 }
 
-export function TaskWindow({ title, close, children }) {
+export function TaskWindow({ title, projectTitle, close, children }) {
   const dialog = useRef(null);
   useEffect(() => {
     const element = dialog.current;
@@ -282,7 +296,13 @@ export function TaskWindow({ title, close, children }) {
   }, []);
   return <dialog className={styles.taskWindow} ref={dialog} aria-labelledby="task-window-title"
     onCancel={(event) => { event.preventDefault(); close(); }}>
-    <header className={styles.taskWindowHeader}><h2 id="task-window-title">{title}</h2><button onClick={close} aria-label="Close task">×</button></header>
+    <header className={styles.taskWindowHeader}>
+      <div className={styles.taskWindowHeading}>
+        <nav className={styles.breadcrumb} aria-label="Task breadcrumb"><button type="button" className={styles.backButton} onClick={close} aria-label="Back to project"><Icon name="Back" /></button><button type="button" onClick={close}>Projects</button><Icon name="Chevron" /><button type="button" onClick={close} title={projectTitle}>{projectTitle}</button><Icon name="Chevron" /><span aria-current="page">Task details</span></nav>
+        <h2 id="task-window-title">{title}</h2>
+      </div>
+      <button onClick={close} aria-label="Close task">×</button>
+    </header>
     {children}
   </dialog>;
 }
@@ -291,25 +311,36 @@ export function TaskWindow({ title, close, children }) {
 export function PdfPreview({ document: file, close }) {
   const dialog = useRef(null);
   const [url, setUrl] = useState(null);
+  const [plainText, setPlainText] = useState("");
+  const mime = file.blob.type.split(";")[0];
+  const image = ["image/png", "image/jpeg", "image/webp"].includes(mime);
+  const pdf = mime === "application/pdf";
+  const isText = mime === "text/plain";
   useEffect(() => {
+    let active = true;
+    if (isText) file.blob.text().then((value) => { if (active) setPlainText(value); });
     const localUrl = URL.createObjectURL(file.blob);
     setUrl(localUrl);
     const element = dialog.current;
     element.showModal();
     return () => {
+      active = false;
       if (element.open) element.close();
       URL.revokeObjectURL(localUrl);
     };
-  }, [file]);
+  }, [file, isText]);
   return <dialog ref={dialog} className={styles.pdfPreview} aria-labelledby="pdf-preview-title"
     onCancel={(event) => { event.preventDefault(); close(); }}>
     <header className={styles.pdfPreviewHeader}>
-      <div><h2 id="pdf-preview-title">Salary invoice preview</h2><small>{file.filename}</small></div>
+      <div><h2 id="pdf-preview-title">{file.title || "File"} preview</h2><small>{file.filename}</small></div>
       <div className={styles.actions}>
-        {url && <><a href={url} target="_blank" rel="noopener noreferrer">Open PDF</a><a href={url} download={file.filename}>Download</a></>}
-        <button onClick={close} aria-label="Close PDF preview">×</button>
+        {url && <>{pdf && <a href={url} target="_blank" rel="noopener noreferrer">Open PDF</a>}<a href={url} download={file.filename}><Icon name="Download" /> Download</a></>}
+        <button onClick={close} aria-label="Close preview">×</button>
       </div>
     </header>
-    {url ? <iframe title="Salary invoice PDF preview" src={url} /> : <p role="status">Preparing preview…</p>}
+    {!url ? <p role="status">Preparing preview…</p> : pdf ?
+      <iframe title={(file.title || "File") + " PDF preview"} src={url} /> : image ?
+      <div className={styles.imagePreview}><img src={url} alt={file.filename} /></div> : isText ?
+      <pre className={styles.textPreview}>{plainText}</pre> : <div className={styles.imagePreview}><p>Preview unavailable. Download this file to view it.</p></div>}
   </dialog>;
 }

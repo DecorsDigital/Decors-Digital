@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
+  Back: "M20 12H4 M10 6l-6 6 6 6",
+  Chevron: "m9 6 6 6-6 6",
+  Preview: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  Download: "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
+  Grip: "M9 5h.1 M15 5h.1 M9 12h.1 M15 12h.1 M9 19h.1 M15 19h.1",
   Search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6",
   Stop: "M6 6h12v12H6z",
   Plus: "M12 5v14 M5 12h14",
