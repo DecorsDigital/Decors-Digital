@@ -1,5 +1,5 @@
 import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
-import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients } from "../../../operations/feedback.mjs";
+import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients, mealManagementFeedback } from "../../../operations/feedback.mjs";
 import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
 import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, officeOperatorAssignment, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -152,8 +152,9 @@ async function mealView(actor, ops, day) {
   const today = dhakaDate(new Date());
   const start = weekStart(day);
   const menu = await ops.meal_menus.findOne({ _id: start }, { projection: { days: 1 } });
+  const management = await mealManagementFeedback(actor.access, ops);
   return { today, start, days: menuDays(start).map((entry) => ({ ...entry, menu: menu?.days?.[entry.day] || "" })),
-    submitted: feedbackSubmitted(actor.profile, "meal", today) };
+    submitted: feedbackSubmitted(actor.profile, "meal", today), ...(management ? { management } : {}) };
 }
 async function feedbackView(actor, ops) {
   const today = dhakaDate(new Date());
@@ -339,7 +340,7 @@ async function mutate(request, actor) {
       break;
     }
     case "saveMealMenu": {
-      check(access.accounts);
+      check(access.manageMeals, "Only administrators and assigned Office Operators can manage meals.");
       const start = date(input.start);
       check(start === weekStart(start), "Choose a Sunday to start the week.", 400);
       check(input.days && typeof input.days === "object" && !Array.isArray(input.days), "Enter a weekly menu.", 400);
@@ -516,6 +517,17 @@ async function mutate(request, actor) {
     case "markInboxRead":
       await markInboxRead(actor, ops, field(input.target, 400));
       break;
+    case "setOfficeOperator": {
+      check(access.accounts, "Only an administrator can assign or revoke the Office Operator role.");
+      const assignment = officeOperatorAssignment(input.enabled);
+      check(assignment, "Choose whether to assign or revoke the Office Operator role.", 400);
+      await update(users, {
+        _id: key(), workspaceAccount: true, workspaceRole: assignment.from,
+        registrationStatus: { $nin: ["pending", "declined"] },
+        ...(assignment.activeOnly ? { isActive: true } : {}),
+      }, { workspaceRole: assignment.to });
+      break;
+    }
     case "createAccount": {
       check(access.accounts);
       const email = field(input.email, 254).toLowerCase();

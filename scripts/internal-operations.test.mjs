@@ -360,3 +360,43 @@ test("existing attendance needs its current revision and preserves a recorded ch
   assert.equal(review.manualAttendance.previous.checkOut, current.checkOut);
   assert.equal(review.manualAttendance.previous.status, "Late");
 });
+
+test("meal management is restricted to administrators and assigned Office Operators", async () => {
+  const { roles, permissions, officeOperatorAssignment } = await import("../app/operations/rules.mjs");
+  assert.ok(roles.includes("office-operator"));
+  for (const role of roles) assert.equal(permissions(role).manageMeals, ["admin", "office-operator"].includes(role), role);
+  const operator = permissions("office-operator");
+  for (const permission of ["accounts", "people", "payroll", "pay", "finance", "projects"]) assert.equal(operator[permission], false, permission);
+  assert.deepEqual(officeOperatorAssignment(true), { from: "employee", to: "office-operator", activeOnly: true });
+  assert.deepEqual(officeOperatorAssignment(false), { from: "office-operator", to: "employee", activeOnly: false });
+  assert.equal(officeOperatorAssignment("true"), null);
+});
+
+test("meal feedback is private to meal managers and never includes other rating categories or identities", async () => {
+  const { mealManagementFeedback } = await import("../app/operations/feedback.mjs");
+  const { permissions } = await import("../app/operations/rules.mjs");
+  let calls = 0;
+  const ops = { feedback: {
+    aggregate(pipeline) {
+      calls++;
+      assert.deepEqual(pipeline[0], { $match: { category: "meal" } });
+      assert.ok(pipeline.some((stage) => stage.$match?.count?.$gte === 3));
+      assert.ok(pipeline.some((stage) => stage.$limit === 30));
+      return { toArray: async () => [{ _id: "2026-12-21", count: 3, average: 4 }] };
+    },
+    find(query, options) {
+      calls++;
+      assert.deepEqual(query.category, "meal");
+      assert.deepEqual(query.period.$in, ["2026-12-21"]);
+      assert.deepEqual(options.projection, { _id: 0, period: 1, comment: 1 });
+      return { limit: () => ({ toArray: async () => [{ period: "2026-12-21", comment: "More vegetables" }] }) };
+    },
+  } };
+  for (const role of ["employee", "hr", "finance", "project-manager"]) assert.equal(await mealManagementFeedback(permissions(role), ops), null);
+  assert.equal(calls, 0);
+  for (const role of ["admin", "office-operator"]) assert.deepEqual(await mealManagementFeedback(permissions(role), ops), {
+    rows: [{ period: "2026-12-21", count: 3, average: 4 }],
+    comments: [{ period: "2026-12-21", comment: "More vegetables" }],
+  });
+  assert.equal(calls, 4);
+});

@@ -33,3 +33,21 @@ export function mentionRecipients(body, ids, candidates, channel) {
   const all = channel !== "direct" && mentionAll(body);
   return { all, recipients: candidates.filter((person) => all || (selected.has(person._id) && mentionedName(body, person.name))).map(({ _id, name }) => ({ id: _id, name })) };
 }
+
+// Meal operators can only see anonymous, meal-specific aggregates and suggestions.
+// The aggregate threshold matches the existing administrator rating report.
+export async function mealManagementFeedback(access, ops) {
+  if (!access.manageMeals) return null;
+  const groups = await ops.feedback.aggregate([
+    { $match: { category: "meal" } },
+    { $group: { _id: "$period", count: { $sum: 1 }, average: { $avg: "$score" } } },
+    { $match: { count: { $gte: 3 } } },
+    { $sort: { _id: -1 } },
+    { $limit: 30 },
+  ]).toArray();
+  const rows = groups.map(({ _id, count, average }) => ({ period: _id, count, average }));
+  const comments = rows.length ? await ops.feedback.find({
+    category: "meal", period: { $in: rows.map((row) => row.period) }, comment: { $ne: "" },
+  }, { projection: { _id: 0, period: 1, comment: 1 } }).limit(300).toArray() : [];
+  return { rows, comments };
+}

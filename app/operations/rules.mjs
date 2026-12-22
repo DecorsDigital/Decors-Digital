@@ -1,4 +1,4 @@
-export const roles = ["admin", "hr", "finance", "project-manager", "employee"];
+export const roles = ["admin", "hr", "finance", "project-manager", "office-operator", "employee"];
 export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "In Revision", "Completed"];
 export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document", "Requisition"];
 export const datedRequestTypes = ["Leave", "WFH", "Overtime"];
@@ -7,11 +7,23 @@ export const ratingFields = [["culture", "Work culture"], ["meal", "Meal quality
 export function permissions(role) {
   return {
     accounts: role === "admin",
+    manageMeals: role === "admin" || role === "office-operator",
     people: role === "admin" || role === "hr",
     payroll: ["admin", "hr", "finance"].includes(role),
     pay: ["admin", "finance"].includes(role),
     projects: ["admin", "project-manager"].includes(role),
     finance: role === "admin",
+  };
+}
+
+// Only ordinary employee accounts can be assigned the dedicated role, so an
+// allocation cannot silently remove existing HR, finance or project privileges.
+export function officeOperatorAssignment(enabled) {
+  if (typeof enabled !== "boolean") return null;
+  return {
+    from: enabled ? "employee" : "office-operator",
+    to: enabled ? "office-operator" : "employee",
+    activeOnly: enabled,
   };
 }
 

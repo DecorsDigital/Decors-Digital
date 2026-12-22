@@ -56,7 +56,7 @@ export function Ratings({ data, admin, submit, busy, openMeals, refresh }) {
     {admin && data.legacy?.length > 0 && <details className={styles.expandable}><summary>Previous monthly survey (archive)</summary><div className={styles.feedbackTableWrap}><table className={styles.feedbackTable}><thead><tr><th>Month</th><th>Work culture</th><th>Meal quality</th><th>Work-life balance</th><th>Responses</th></tr></thead><tbody>{data.legacy.map((row) => <tr key={row._id}><td>{row._id}</td><td>{row.average?.toFixed(1) ?? "-"}</td><td>{row.meal?.toFixed(1) ?? "-"}</td><td>{row.balance?.toFixed(1) ?? "-"}</td><td>{row.count}</td></tr>)}</tbody></table>{(data.legacyComments || []).map((entry, i) => <p key={i}>{entry.month}: {entry.comment}</p>)}</div></details>}
   </>;
 }
-export function Meals({ today, admin, submit, busy }) {
+export function Meals({ today, canManage, canRate, submit, busy }) {
   const [start, setStart] = useState(() => weekStart(today));
   const [view, setView] = useState(null);
   const [draft, setDraft] = useState({});
@@ -71,7 +71,7 @@ export function Meals({ today, admin, submit, busy }) {
     } catch (e) { setError(e.message); }
   }, [start]);
   useLiveRefresh(refresh, 5000);
-  useEffect(() => { setEditing(false); setDraft({}); }, [start]);
+  useEffect(() => { setEditing(false); setDraft({}); }, [start, canManage]);
   const data = view?.start === start ? view : null;
   const days = data?.days || menuDays(start);
   const currentWeek = start === weekStart(today);
@@ -84,22 +84,29 @@ export function Meals({ today, admin, submit, busy }) {
           <button type="button" title="Next week" aria-label="Next week" onClick={() => setStart(shiftDay(start, 7))}><Icon name="Arrow" /></button>
         </div></div></header>
       <div className={styles.panelBody}>
-        <div className={styles.row}><strong>{displayDay(start)} to {displayDay(shiftDay(start, 4))}</strong>{admin && data && !editing && <button type="button" onClick={() => { setDraft(Object.fromEntries(days.map((day) => [day.day, day.menu || ""]))); setEditing(true); }}><Icon name="Edit" /> Edit menu</button>}</div>
+        <div className={styles.row}><strong>{displayDay(start)} to {displayDay(shiftDay(start, 4))}</strong>{canManage && data && !editing && <button type="button" onClick={() => { setDraft(Object.fromEntries(days.map((day) => [day.day, day.menu || ""]))); setEditing(true); }}><Icon name="Edit" /> Edit menu</button>}</div>
         {error && <p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>}
         {!data ? <p role="status">Loading menu…</p> : <form className={styles.mealForm} onSubmit={async (event) => {
           event.preventDefault();
-          if (await submit({ action: "saveMealMenu", start, days: draft })) { setEditing(false); await refresh(); }
+          if (canManage && editing && await submit({ action: "saveMealMenu", start, days: draft })) { setEditing(false); await refresh(); }
         }}>
           <div className={styles.mealGrid}>{days.map((day) => <article key={day.day} className={styles.mealDay} data-today={day.day === today}>
             <div className={styles.mealDayHeading}><Icon name="Meals" /><strong>{day.label}</strong>{day.day === today && <span className={styles.todayLabel}>Today</span>}</div>
             <small>{displayDay(day.day)}</small>
-            {editing ? <label className={styles.mealLabel}>Menu<textarea aria-label={day.label + " menu"} rows={4} maxLength={800} value={draft[day.day] || ""} onChange={(event) => setDraft((old) => ({ ...old, [day.day]: event.target.value }))} placeholder="e.g. Rice, chicken curry, vegetables" /></label> : <p className={styles.mealMenu}>{day.menu || "Menu not published yet"}</p>}
+            {canManage && editing ? <label className={styles.mealLabel}>Menu<textarea aria-label={day.label + " menu"} rows={4} maxLength={800} value={draft[day.day] || ""} onChange={(event) => setDraft((old) => ({ ...old, [day.day]: event.target.value }))} placeholder="e.g. Rice, chicken curry, vegetables" /></label> : <p className={styles.mealMenu}>{day.menu || "Menu not published yet"}</p>}
           </article>)}</div>
-          {editing && <div className={styles.actions}><button type="button" onClick={() => setEditing(false)}>Cancel</button><button className={styles.primary} disabled={busy}><Icon name="Check" /> Save weekly menu</button></div>}
+          {canManage && editing && <div className={styles.actions}><button type="button" onClick={() => setEditing(false)}>Cancel</button><button className={styles.primary} disabled={busy}><Icon name="Check" /> Save weekly menu</button></div>}
         </form>}
       </div>
     </section>
-    {!admin && currentWeek && <Card category={feedbackCategories[2]}>
+    {canManage && data?.management && <section className={styles.panel}>
+      <header className={styles.panelHeading}><h2 className={styles.iconHeading}><Icon name="Rating" /> Meal quality feedback</h2></header>
+      <div className={styles.panelBody}>
+        <p className={styles.muted}>Anonymous results appear after at least three responses on a meal day.</p>
+        <FeedbackTable category={feedbackCategories[2]} rows={data.management.rows} comments={data.management.comments} />
+      </div>
+    </section>}
+    {canRate && currentWeek && <Card category={feedbackCategories[2]}>
       {!isMealDay(today) ? <p>Meal ratings are open Sunday through Thursday.</p> : !data ? <p>Loading today's feedback…</p> : data.submitted ? <p className={styles.feedbackDone}><Icon name="Check" /> Today's meal rating has been submitted.</p> : <RatingForm key={today} category={feedbackCategories[2]} submit={submit} busy={busy} onSaved={refresh} />}
     </Card>}
   </>;

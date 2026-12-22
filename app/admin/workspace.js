@@ -37,7 +37,7 @@ const descriptions = {
   Meals: "View the weekly menu and share daily meal feedback.",
   Profile: "Review your employment details and update your contact information.",
 };
-const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", employee: "Employee" };
+const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "office-operator": "Office Operator", employee: "Employee" };
 
 function Field({ name, label, options, multiple, type = "text", required = true, ...props }) {
   return <label>{label}{options ? <select name={name} aria-label={label} required={required} multiple={multiple} defaultValue={props.defaultValue ?? (multiple ? [] : "")}>
@@ -450,12 +450,13 @@ export default function Workspace() {
     ["Direct messages", [...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => ["direct:" + id, name])],
   ];
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
+  const tabLabel = (name) => name === "Profile" ? "My settings" : name === "Meals" && access.manageMeals ? "Meal Management" : name;
   const tabs = ["Overview", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "Rating", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
   return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed} data-workspace-tab={tab}>
     <aside className={styles.sidebar}>
       <div className={styles.sideHeader}><Brand /><button className={styles.collapseSidebar} type="button" aria-controls="workspace-nav" aria-expanded={!collapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => { setCollapsed(!collapsed); localStorage.setItem("decors-sidebar", collapsed ? "expanded" : "collapsed"); }}><Icon name="Sidebar" /></button><button className={styles.mobileMenu} aria-controls="workspace-nav" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}>{navOpen ? "Close" : "Menu"}</button></div>
-      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} aria-label={name === "Messages" && !muteMessages && unread ? "Messages, " + unread + " unread" : name === "Profile" ? "My settings" : name} title={name === "Profile" ? "My settings" : name} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} /><span className={styles.navLabel}>{name === "Profile" ? "My settings" : name}</span>{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}{name === "Messages" && !muteMessages && unread > 0 && <span className={styles.messageCount} aria-label={unread + " unread messages"}>{unread >= 100 ? "99+" : unread}</span>}</button>)}
+      <nav id="workspace-nav" className={navOpen ? styles.navOpen : undefined} aria-label="Workspace">{tabs.map((name) => <button key={name} aria-label={name === "Messages" && !muteMessages && unread ? "Messages, " + unread + " unread" : tabLabel(name)} title={tabLabel(name)} onClick={() => { setTab(name); setNavOpen(false); }} aria-current={name === tab ? "page" : undefined}><Icon name={name === "Time" ? "Attendance" : name} /><span className={styles.navLabel}>{tabLabel(name)}</span>{name === "Time" && pendingTime > 0 && <span className={styles.count}>{pendingTime}</span>}{name === "Messages" && !muteMessages && unread > 0 && <span className={styles.messageCount} aria-label={unread + " unread messages"}>{unread >= 100 ? "99+" : unread}</span>}</button>)}
         {access.finance && <a href="/admin/expenses/" aria-label="Finance tracker" title="Finance tracker"><Icon name="Finance" /><span className={styles.navLabel}>Finance tracker</span><Icon name="Arrow" /></a>}
       </nav>
       <div className={styles.account}><span className={styles.avatar}>{me.name.slice(0, 1).toUpperCase()}</span><div className={styles.navLabel}><strong>{me.name}</strong><small>{roleNames[me.role]}</small></div><button onClick={confirmLogout} aria-label="Sign out" title="Sign out"><Icon name="Logout" /></button></div>
@@ -468,9 +469,9 @@ export default function Workspace() {
           <Icon name="Chevron" />
           {tab === "Projects" && project ? <><button type="button" onClick={() => projectSelect.current?.focus()}>Projects</button><Icon name="Chevron" /><span aria-current="page" title={project.name}>{project.name}</span></> :
             tab === "Messages" ? <><button type="button" onClick={() => { setThread("team"); setShowChannels(true); }}>Messages</button><Icon name="Chevron" /><span aria-current="page">{chatTitle}</span></> :
-            <span aria-current="page">{tab === "Profile" ? "My settings" : tab}</span>}
+            <span aria-current="page">{tabLabel(tab)}</span>}
         </nav>
-        <div className={styles.pageHeading}><h1>{tab === "Profile" ? "My settings" : tab}</h1><p>{descriptions[tab]}</p></div>
+        <div className={styles.pageHeading}><h1>{tabLabel(tab)}</h1><p>{tab === "Meals" && access.manageMeals ? "Publish the weekly meal plan and review anonymous meal feedback." : descriptions[tab]}</p></div>
         <div className={styles.toolbar}>
           <GlobalTaskSearch onOpen={openProjectTarget} />
           {timer && <div className={styles.activeTimer} aria-label="Running task timer">
@@ -605,7 +606,7 @@ export default function Workspace() {
             </>}
           </>} /></Panel>
         </>}
-        {tab === "Meals" && <Meals today={data.today} admin={access.accounts} submit={submit} busy={busy} />}
+        {tab === "Meals" && <Meals today={data.today} canManage={Boolean(access.manageMeals)} canRate={!access.accounts} submit={submit} busy={busy} />}
         {tab === "Rating" && <Ratings data={more?.tab === tab ? more.value : null} admin={access.accounts} submit={submit} busy={busy} openMeals={() => setTab("Meals")} refresh={() => refreshMore("Rating").catch(() => {})} />}
         {tab === "Projects" && <section className={styles.projectWorkspace} aria-label="Project management">
           <header className={styles.projectTop}>
@@ -875,6 +876,13 @@ export default function Workspace() {
             {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
             {access.accounts && person.registrationStatus !== "declined" && <div className={styles.actions}>
               <button onClick={() => submit({ action: "setAccountActive", id: person._id, active: !person.isActive })}>{person.isActive ? "Deactivate" : "Reactivate"}</button>
+              {((person.isActive && person.workspaceRole === "employee") || person.workspaceRole === "office-operator") && <button type="button"
+                onClick={() => {
+                  const enabled = person.workspaceRole !== "office-operator";
+                  confirmAction(enabled ? "Assign Office Operator?" : "Revoke Office Operator?",
+                    enabled ? person.name + " will be able to publish weekly meal menus and review anonymous meal feedback. Other administrative permissions remain restricted." : person.name + " will return to the Employee role and lose meal management access.",
+                    enabled ? "Assign role" : "Revoke role", () => submit({ action: "setOfficeOperator", id: person._id, enabled }));
+                }}><Icon name="Meals" />{person.workspaceRole === "office-operator" ? "Revoke Office Operator" : "Assign Office Operator"}</button>}
               {person.isActive && !person.emailVerifiedAt && <button onClick={() => confirmAction("Mark email verified?", "Confirm you independently verified this employee’s work email.", "Mark verified", () => submit({ action: "verifyEmail", id: person._id }))}>Mark email verified</button>}
               {person.emailVerifiedAt && <span>Work email verified</span>}
             </div>}
