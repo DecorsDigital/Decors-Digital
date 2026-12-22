@@ -1,3 +1,4 @@
+import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
 import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
 import { reportPdf } from "../../../operations/report-pdf";
@@ -52,19 +53,15 @@ function pdfDownload(filename, bytes) {
     "Content-Disposition": 'attachment; filename="' + filename + '"' } });
 }
 
+async function unreadRows(actor, ops) {
+  const [marks, scope] = await Promise.all([ops.message_reads.find({ user: actor.id }).toArray(), messageScope(actor, ops)]);
+  return unreadConversations(actor.id, ops, scope, marks);
+}
 async function messageUnread(actor, ops) {
-  const [marks, scope] = await Promise.all([
-    ops.message_reads.find({ user: actor.id }).toArray(),
-    messageScope(actor, ops),
-  ]);
-  const read = marks.map((mark) => ({
-    ...(mark.channel === "direct" ? { participants: actor.id, sender: mark.room }
-      : mark.channel === "team" ? { channel: "team" } : { channel: mark.channel, room: mark.room }),
-    createdAt: { $lte: mark.through },
-  }));
-  return ops.messages.countDocuments({ sender: { $ne: actor.id }, createdAt: { $gt: new Date(Date.now() - 30 * 86400000) },
-    ...(read.length ? { $nor: read } : {}),
-    $or: scope }, { limit: 100 });
+  const rows = await unreadRows(actor, ops);
+  return { count: rows.reduce((sum, row) => sum + row.count, 0),
+    conversations: Object.fromEntries(rows.map((row) => [threadKey(row._id.channel, row._id.room), row.count])),
+    directContacts: rows.filter((row) => row._id.channel === "direct").map((row) => [row._id.room, row.senderName || "Team member"]) };
 }
 
 async function context(request) {
@@ -99,8 +96,12 @@ function collections(db) {
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
+const activeRecord = { deletedAt: { $exists: false } };
 function projectScope(actor) {
-  return actor.access.accounts ? {} : { $or: [{ manager: actor.id }, { members: actor.id }] };
+  return { ...activeRecord, ...(actor.access.accounts ? {} : { $or: [{ manager: actor.id }, { members: actor.id }] }) };
+}
+function manageProjectScope(actor) {
+  return { ...activeRecord, ...(actor.access.accounts ? {} : { manager: actor.id }) };
 }
 
 async function conversationFilter(actor, ops, channel, room) {
@@ -111,7 +112,7 @@ async function conversationFilter(actor, ops, channel, room) {
     return { participants: { $all: [actor.id, roomId] } };
   }
   if (channel === "task") {
-    const task = await ops.tasks.findOne({ _id: roomId }, { projection: { project: 1 } });
+    const task = await ops.tasks.findOne({ _id: roomId, ...activeRecord }, { projection: { project: 1 } });
     check(task && await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }));
   } else if (channel === "project") {
     check(await ops.projects.findOne({ _id: roomId, ...projectScope(actor) }));
@@ -153,7 +154,7 @@ async function snapshot(actor, request) {
   const ops = collections(actor.db);
   const projects = await ops.projects.find(projectScope(actor)).sort({ createdAt: -1 }).limit(100).toArray();
   const focus = new URL(request.url).searchParams;
-  const focusTask = focus.get("focusTask") ? await ops.tasks.findOne({ _id: field(focus.get("focusTask")) }) : null;
+  const focusTask = focus.get("focusTask") ? await ops.tasks.findOne({ _id: field(focus.get("focusTask")), ...activeRecord }) : null;
   const focusProjectId = focusTask?.project || focus.get("focusProject");
   if (focusProjectId && !projects.some((p) => p._id === focusProjectId)) {
     const item = await ops.projects.findOne({ _id: field(focusProjectId), ...projectScope(actor) });
@@ -165,7 +166,7 @@ async function snapshot(actor, request) {
     recent(ops.attendance, { user: id }, 200),
     recent(ops.requests, access.people ? {} : { user: id }),
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
-    recent(ops.tasks, { project: { $in: projects.map((p) => p._id) } }, 500),
+    recent(ops.tasks, { ...activeRecord, project: { $in: projects.map((p) => p._id) } }, 500),
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
       { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, department: 1, joined: 1, employeeId: 1, detailReview: 1, emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
@@ -183,7 +184,7 @@ async function snapshot(actor, request) {
     ops.settings.findOne({ _id: "office-network" }),
   ]);
   if (focusProjectId && projectIds.includes(focusProjectId)) {
-    const selectedTasks = await recent(ops.tasks, { project: focusProjectId }, 500);
+    const selectedTasks = await recent(ops.tasks, { ...activeRecord, project: focusProjectId }, 500);
     const included = new Set(tasks.map((task) => task._id));
     tasks.push(...selectedTasks.filter((task) => !included.has(task._id)));
   }
@@ -237,7 +238,7 @@ async function mutate(request, actor) {
   };
   const findProject = (project) => ops.projects.findOne({ _id: field(project), ...projectScope(actor) });
   const findTask = async (taskId) => {
-    const task = await ops.tasks.findOne({ _id: field(taskId) });
+    const task = await ops.tasks.findOne({ _id: field(taskId), ...activeRecord });
     check(task && await findProject(task.project));
     return task;
   };
@@ -267,7 +268,9 @@ async function mutate(request, actor) {
       const username = normalizeUsername(input.username);
       check(username, usernameHelp, 400);
       check(await usernameAvailable(actor.client.db("decors_digital"), username, id), "That username is already taken. Choose another.", 409);
-      await update(users, { _id: id, workspaceAccount: true, isActive: true }, { username, workspaceUsernameKey: username });
+      const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, "detailReview.username.status": "Approved" },
+        { $set: { username, workspaceUsernameKey: username, updatedAt: now, updatedBy: id }, $unset: { "detailReview.username": "" } });
+      check(saved.matchedCount, "Request administrator approval before changing your username.");
       break;
     }
     case "setEmployeeId": {
@@ -371,7 +374,7 @@ async function mutate(request, actor) {
     }
     case "requestDetailsReview": {
       check(actor.profile.workspaceAccount);
-      check(["profile", "bank"].includes(input.section), "Choose a section.", 400);
+      check(["username", "bank"].includes(input.section), "Choose a section.", 400);
       const path = "detailReview." + input.section;
       await update(users, { _id: id, workspaceAccount: true, isActive: true, [path + ".status"]: { $nin: ["Pending", "Approved"] } },
         { [path]: { status: "Pending", reason: field(input.reason, 300), requestedAt: now } });
@@ -379,7 +382,7 @@ async function mutate(request, actor) {
     }
     case "decideDetailsReview": {
       check(access.accounts);
-      check(["profile", "bank"].includes(input.section) && ["Approved", "Declined"].includes(input.decision), "Choose a valid review decision.", 400);
+      check(["username", "bank"].includes(input.section) && ["Approved", "Declined"].includes(input.decision), "Choose a valid review decision.", 400);
       const path = "detailReview." + input.section;
       await update(users, { _id: key(), workspaceAccount: true, isActive: true, [path + ".status"]: "Pending",
         [path + ".requestedAt"]: new Date(input.requestedAt) },
@@ -397,12 +400,9 @@ async function mutate(request, actor) {
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
-          const current = await ops.bank_details.findOne({ _id: id }, { session });
-          if (current) {
-            const approval = await users.updateOne({ _id: id, isActive: true, "detailReview.bank.status": "Approved" },
-              { $unset: { "detailReview.bank": "" } }, { session });
-            check(approval.matchedCount, "Request administrator approval before updating banking details.");
-          }
+          const approval = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, "detailReview.bank.status": "Approved" },
+            { $unset: { "detailReview.bank": "" } }, { session });
+          check(approval.matchedCount, "Request administrator approval before saving banking details.");
           await ops.bank_details.updateOne({ _id: id }, { $set: {
             bankName, lastFour: account.slice(-4), privateDetails: seal(JSON.stringify(details), "bank:" + id), updatedAt: now,
           } }, { upsert: true, session });
@@ -422,6 +422,22 @@ async function mutate(request, actor) {
       await ops.settings.updateOne({ _id: "office-network" }, {
         $set: { enabled: input.enabled, ips: addresses, updatedAt: now, updatedBy: id },
       }, { upsert: true });
+      break;
+    }
+    case "markMessagesRead": {
+      if (input.target === "all") {
+        const rows = await unreadRows(actor, ops);
+        if (rows.length) await ops.message_reads.bulkWrite(rows.map((row) => readMark(id, row._id.channel, row._id.room, row.through)));
+      } else {
+        const thread = splitThread(input.target);
+        check(thread, "Choose a conversation.", 400);
+        const filter = await conversationFilter(actor, ops, thread.channel, thread.room);
+        const latest = await ops.messages.findOne(filter, { sort: { createdAt: -1 }, projection: { createdAt: 1 } });
+        if (latest?.createdAt) {
+          const mark = readMark(id, thread.channel, thread.room, latest.createdAt).updateOne;
+          await ops.message_reads.updateOne(mark.filter, mark.update, { upsert: true });
+        }
+      }
       break;
     }
     case "markInboxRead":
@@ -464,10 +480,10 @@ async function mutate(request, actor) {
         const designation = field(input.designation, 120);
         check(departments.includes(department) || department === actor.profile.department, "Select a department.", 400);
         check(designations.includes(designation) || designation === actor.profile.designation, "Select an employee role.", 400);
-        const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, "detailReview.profile.status": "Approved" },
+        const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true },
           { $set: { name: field(input.name, 120), department, designation, joined: date(input.joined), employeeId: employeeId(actor.profile), phone: input.phone.trim(), address: input.address.trim(), emergencyContact: input.emergencyContact.trim(), updatedAt: now, updatedBy: id },
             $unset: { "detailReview.profile": "" } });
-        check(saved.matchedCount, "Request administrator approval before updating profile details.");
+        check(saved.matchedCount, "Your profile could not be updated.");
       }
       break;
     case "setAccountActive":
@@ -594,6 +610,29 @@ async function mutate(request, actor) {
       check(access.projects);
       await ops.clients.insertOne({ _id: randomUUID(), name: field(input.name), owner: id, ...record });
       break;
+    case "deleteProject":
+    case "deleteTask": {
+      const deletingProject = input.action === "deleteProject";
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const task = deletingProject ? null : await ops.tasks.findOne({ _id: key(), ...activeRecord }, { session });
+          check(deletingProject || task, "Task not found.", 404);
+          const project = await ops.projects.findOne({ _id: deletingProject ? key() : task.project, ...manageProjectScope(actor) }, { session });
+          check(project);
+          // Serialize against team edits, task creation and starting a timer.
+          await ops.projects.updateOne({ _id: project._id, ...activeRecord }, { $inc: { assignmentVersion: 1 } }, { session });
+          const timer = await ops.timers.findOne(deletingProject ? { project: project._id } : { task: task._id }, { session });
+          check(!timer, "Stop and save running task timers before deleting this " + (deletingProject ? "project." : "task."), 409);
+          const deleted = { deletedAt: now, deletedBy: id, updatedAt: now, updatedBy: id };
+          if (deletingProject) {
+            await ops.projects.updateOne({ _id: project._id }, { $set: deleted }, { session });
+            await ops.tasks.updateMany({ project: project._id, ...activeRecord }, { $set: deleted }, { session });
+          } else await ops.tasks.updateOne({ _id: task._id, ...activeRecord }, { $set: deleted }, { session });
+        });
+      } finally { await session.endSession(); }
+      break;
+    }
     case "updateProject":
     case "project": {
       const editing = input.action === "updateProject";
@@ -604,7 +643,7 @@ async function mutate(request, actor) {
       let savedProjectId;
       try {
         await session.withTransaction(async () => {
-          const old = editing ? await ops.projects.findOne({ _id: key(), ...(access.accounts ? {} : { manager: id }) }, { session }) : null;
+          const old = editing ? await ops.projects.findOne({ _id: key(), ...manageProjectScope(actor) }, { session }) : null;
           check(!editing || old);
           const client = await ops.clients.findOne({ _id: old?.client || field(input.client), ...(!editing && !access.accounts ? { owner: id } : {}) }, { session });
           check(client);
@@ -620,11 +659,11 @@ async function mutate(request, actor) {
           savedProjectId = projectId;
           if (old) {
             // Prevent removal of anyone still assigned to unfinished work.
-            const open = await ops.tasks.find({ project: projectId, status: { $ne: "Completed" } }, { session }).toArray();
+            const open = await ops.tasks.find({ ...activeRecord, project: projectId, status: { $ne: "Completed" } }, { session }).toArray();
             const reassignDefault = manager !== old.manager && !teamIds(changes).includes(old.manager);
             check(open.every((task) => taskFitsTeam(reassignDefault && task.supervisor === old.manager ? { ...task, supervisor: manager } : task, changes)),
               "Reassign unfinished tasks and supervisors before removing team members.", 409);
-            if (reassignDefault) await ops.tasks.updateMany({ project: projectId, status: { $ne: "Completed" }, supervisor: old.manager },
+            if (reassignDefault) await ops.tasks.updateMany({ ...activeRecord, project: projectId, status: { $ne: "Completed" }, supervisor: old.manager },
               { $set: { supervisor: manager, updatedAt: now, updatedBy: id } }, { session });
             await ops.projects.updateOne({ _id: projectId }, { $set: { ...changes, updatedAt: now, updatedBy: id } }, { session });
           } else {
@@ -646,7 +685,7 @@ async function mutate(request, actor) {
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
-          const project = await ops.projects.findOne({ _id: field(input.project), ...(access.accounts ? {} : { manager: id }) }, { session });
+          const project = await ops.projects.findOne({ _id: field(input.project), ...manageProjectScope(actor) }, { session });
           check(project);
           check(assignees.every((person) => teamIds(project).includes(person)), "Assign tasks only to members of this project.", 400);
           await Promise.all(assignees.map(async (person) => {
@@ -666,7 +705,7 @@ async function mutate(request, actor) {
             detail: field(input.detail, 2000), priority: input.priority, ...planning() };
           // The project write serializes team changes against assignment changes.
           await ops.projects.updateOne({ _id: project._id }, { $inc: { assignmentVersion: 1 } }, { session });
-          const old = input.action === "updateTask" ? await ops.tasks.findOne({ _id: key(), project: project._id }, { session }) : null;
+          const old = input.action === "updateTask" ? await ops.tasks.findOne({ _id: key(), project: project._id, ...activeRecord }, { session }) : null;
           check(input.action !== "updateTask" || old);
           const taskId = old?._id || randomUUID();
           if (old) await ops.tasks.updateOne({ _id: taskId }, { $set: { ...changes, updatedAt: now, updatedBy: id } }, { session });
@@ -684,7 +723,7 @@ async function mutate(request, actor) {
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
-          const task = await ops.tasks.findOne({ _id: key() }, { session });
+          const task = await ops.tasks.findOne({ _id: key(), ...activeRecord }, { session });
           check(task);
           const project = await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }, { session });
           check(project);
@@ -708,10 +747,17 @@ async function mutate(request, actor) {
       break;
     }
     case "startTimer": {
-      const task = await findTask(input.task);
-      check(assigneeIds(task).includes(id) || access.accounts);
-      check(task.status !== "Completed", "This task is already completed.", 400);
-      await ops.timers.insertOne({ _id: id, task: task._id, project: task.project, title: task.name, startedAt: now });
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const task = await ops.tasks.findOne({ _id: field(input.task), ...activeRecord }, { session });
+          check(task && await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }, { session }));
+          check(assigneeIds(task).includes(id) || access.accounts);
+          check(task.status !== "Completed", "This task is already completed.", 400);
+          await ops.projects.updateOne({ _id: task.project, ...activeRecord }, { $inc: { assignmentVersion: 1 } }, { session });
+          await ops.timers.insertOne({ _id: id, task: task._id, project: task.project, title: task.name, startedAt: now }, { session });
+        });
+      } finally { await session.endSession(); }
       break;
     }
     case "stopTimer": {
@@ -922,12 +968,12 @@ async function handle(request, write) {
     const query = new URL(request.url).searchParams;
     const ops = collections(actor.db);
     let result;
-    if (query.has("messagesUnread")) result = { count: await messageUnread(actor, ops) };
+    if (query.has("messagesUnread")) result = await messageUnread(actor, ops);
     else if (query.has("searchTasks")) {
       const pattern = taskSearchPattern(query.get("searchTasks"));
       const allowed = await ops.projects.find(projectScope(actor), { projection: { _id: 1, name: 1 } }).toArray();
       const names = new Map(allowed.map((project) => [project._id, project.name]));
-      const rows = pattern ? await ops.tasks.find({ project: { $in: [...names.keys()] },
+      const rows = pattern ? await ops.tasks.find({ ...activeRecord, project: { $in: [...names.keys()] },
         $or: [{ name: { $regex: pattern, $options: "i" } }, { detail: { $regex: pattern, $options: "i" } }] },
         { projection: { name: 1, project: 1, status: 1, deadline: 1 } }).sort({ updatedAt: -1, createdAt: -1 }).limit(50).toArray() : [];
       result = rows.map((task) => ({ ...task, projectName: names.get(task.project) }));

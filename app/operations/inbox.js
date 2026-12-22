@@ -1,9 +1,11 @@
+import { messageWasRead } from "./messaging.mjs";
+
 // Match the same private conversation scope as the message history endpoint.
 export async function messageScope(actor, ops) {
-  const projects = await ops.projects.find(actor.access.accounts ? {} :
-    { $or: [{ manager: actor.id }, { members: actor.id }] }, { projection: { _id: 1, client: 1 } }).toArray();
+  const projects = await ops.projects.find({ deletedAt: { $exists: false }, ...(actor.access.accounts ? {} :
+    { $or: [{ manager: actor.id }, { members: actor.id }] }) }, { projection: { _id: 1, client: 1 } }).toArray();
   const rooms = projects.map((project) => project._id);
-  const tasks = await ops.tasks.distinct("_id", { project: { $in: rooms } });
+  const tasks = await ops.tasks.distinct("_id", { deletedAt: { $exists: false }, project: { $in: rooms } });
   return [{ participants: actor.id }, { channel: "team" },
     { channel: "project", room: { $in: rooms } },
     { channel: "client", room: { $in: projects.map((project) => project.client) } },
@@ -17,7 +19,7 @@ export async function workspaceInbox(actor, ops) {
   }, options).sort({ [key]: -1, _id: -1 }).limit(25).toArray();
   const team = { user: { $ne: actor.id } };
   const scope = await messageScope(actor, ops);
-  const [registrations, attendance, requests, time, messages, decisions, seen] = await Promise.all([
+  const [registrations, attendance, requests, time, messages, decisions, seen, messageMarks] = await Promise.all([
     actor.access.people ? recent(actor.users, { workspaceAccount: true, registrationStatus: "pending" }) : [],
     actor.access.people ? recent(ops.attendance, team, "checkIn") : [],
     actor.access.people ? recent(ops.requests, { ...team, status: "Pending" }) : [],
@@ -25,9 +27,10 @@ export async function workspaceInbox(actor, ops) {
     recent(ops.messages, { $or: scope, sender: { $ne: actor.id } }, "createdAt", { projection: { sender: 1, senderName: 1, participants: 1, channel: 1, room: 1, body: 1, "attachment.name": 1, createdAt: 1 } }),
     recent(ops.requests, { user: actor.id, status: { $in: ["Approved", "Rejected"] } }, "updatedAt"),
     ops.inbox.findOne({ _id: actor.id }),
+    ops.message_reads.find({ user: actor.id }).toArray(),
   ]);
   const detailFilter = actor.access.accounts
-    ? { $or: ["profile", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
+    ? { $or: ["username", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
     : { _id: actor.id };
   const [detailAccounts, salaryEmails, announcements, projectEvents] = await Promise.all([
     actor.users.find({ workspaceAccount: true, isActive: true, ...detailFilter },
@@ -36,11 +39,11 @@ export async function workspaceInbox(actor, ops) {
     recent(ops.announcements, {}),
     recent(ops.project_events, { user: actor.id, project: { $in: scope.find((clause) => clause.channel === "project").room.$in } }),
   ]);
-  const detailEvents = detailAccounts.flatMap((person) => ["profile", "bank"].flatMap((section) => {
+  const detailEvents = detailAccounts.flatMap((person) => ["username", "bank"].flatMap((section) => {
     const review = person.detailReview?.[section];
     const date = actor.access.accounts ? review?.requestedAt : review?.reviewedAt;
     if (!date || date < since || (actor.access.accounts && review.status !== "Pending")) return [];
-    const label = section === "bank" ? "Banking details" : "Profile details";
+    const label = section === "bank" ? "Banking details" : "Username";
     return [{ id: "details:" + person._id + ":" + section + ":" + +date, date,
       title: actor.access.accounts ? person.name + " requested a change" : label + " change " + review.status.toLowerCase(),
       detail: label, tab: actor.access.accounts ? "People" : "Profile", important: true }];
@@ -50,7 +53,7 @@ export async function workspaceInbox(actor, ops) {
   const name = (id) => names.get(id) || "Team member";
   return [
     ...detailEvents,
-    ...projectEvents.map((event) => ({ id: "project-event:" + event._id, date: event.createdAt, title: event.title,
+    ...projectEvents.filter((event) => !event.subject?.startsWith("task:") || scope.find((clause) => clause.channel === "task").room.$in.includes(event.subject.slice(5))).map((event) => ({ id: "project-event:" + event._id, date: event.createdAt, title: event.title,
       detail: event.detail, tab: "Projects", subject: event.subject, important: true })),
     ...announcements.map((item) => ({ id: "announcement:" + item._id, date: item.createdAt, title: item.title, detail: "Office announcement", tab: "Announcements", important: true })),
     ...salaryEmails.map((item) => ({ id: "salary-email:" + item._id, date: item.sentAt, title: "Salary invoice emailed",
@@ -68,12 +71,12 @@ export async function workspaceInbox(actor, ops) {
       title: "Message from " + i.senderName,
       detail: i.body?.slice(0, 140) || (i.attachment?.name ? "Attachment: " + i.attachment.name : "New message"),
       tab: "Messages", subject: i.participants ? "direct:" + i.sender : i.channel === "team" ? "team" : i.channel + ":" + i.room,
-      important: false,
+      important: false, read: messageWasRead(i, messageMarks),
     })),
     ...decisions.map((i) => ({ id: "decision:" + i._id + ":" + i.status, date: i.updatedAt,
       title: i.type + " request " + i.status.toLowerCase(), detail: i.start || i.type, tab: i.type === "Requisition" ? "Requisition" : "Requests", important: true })),
   ].sort((a, b) => +b.date - +a.date).slice(0, 100)
-    .map((item) => ({ ...item, read: +item.date <= +(seen?.readThrough || 0) || (seen?.events || []).includes(item.id) }));
+    .map((item) => ({ ...item, read: Boolean(item.read) || +item.date <= +(seen?.readThrough || 0) || (seen?.events || []).includes(item.id) }));
 }
 
 export async function markInboxRead(actor, ops, target) {

@@ -150,10 +150,10 @@ test("email URLs remain clickable while arbitrary HTML is escaped", async () => 
   }
 });
 
-test("a profile review request builds an inbox event without duplicate announcements", async () => {
+test("a username review request builds an inbox event without duplicate announcements", async () => {
   const { workspaceInbox, messageScope } = await import("../app/operations/inbox.js");
   const now = new Date();
-  const review = { _id: "employee-1", name: "Employee", detailReview: { profile: { status: "Pending", requestedAt: now } } };
+  const review = { _id: "employee-1", name: "Employee", detailReview: { username: { status: "Pending", requestedAt: now } } };
   const chain = (rows) => ({ sort() { return this; }, limit() { return this; }, toArray: async () => rows });
   const collection = (rows = []) => ({ find: () => chain(rows), findOne: async () => null, distinct: async () => [] });
   const users = { find(filter) { return chain(filter.workspaceAccount && filter.isActive ? [review] : []); } };
@@ -162,7 +162,7 @@ test("a profile review request builds an inbox event without duplicate announcem
   const ops = { attendance: collection(), requests: collection(), time_entries: collection(),
     messages: { find(filter) { messageFilter = filter; return chain([{ _id: "msg", sender: "employee-1", senderName: "Employee",
       channel: "project", room: "project-1", body: "Update", createdAt: now }]); } },
-    inbox: collection(), payroll: collection(), announcements: collection([{ _id: "notice", title: "Office notice", createdAt: now }]),
+    inbox: collection(), message_reads: collection(), payroll: collection(), announcements: collection([{ _id: "notice", title: "Office notice", createdAt: now }]),
     projects: collection([{ _id: "project-1", client: "client-1" }]), tasks: collection(),
     project_events: collection([{ _id: "assigned", user: "admin", project: "project-1", title: "New project assigned", detail: "Example", subject: "project:project-1", createdAt: now }]) };
   const rows = await workspaceInbox(actor, ops);
@@ -229,4 +229,28 @@ test("attachment previews allow only safe types verified by content", async () =
   assert.equal(attachmentPreviewType("fake.pdf", bytes("<html>test</html>")), null);
   assert.equal(attachmentPreviewType("file.svg", bytes("<svg/>")), null);
   assert.equal(attachmentPreviewType("file.csv", Buffer.from([0, 255])), null);
+});
+
+test("conversation read marks preserve independent rooms and IDs containing colons", async () => {
+  const { threadKey, splitThread, messageReadClauses, messageWasRead, readMark } = await import("../app/operations/messaging.mjs");
+  const date = new Date("2026-12-21T09:00:00Z");
+  const marks = [{ channel: "direct", room: "ops:person@example.com", through: date }, { channel: "team", room: "", through: date }];
+  assert.deepEqual(splitThread(threadKey("direct", "ops:person@example.com")), { channel: "direct", room: "ops:person@example.com" });
+  assert.deepEqual(splitThread("team"), { channel: "team", room: "" });
+  assert.equal(splitThread("unknown:abc"), null);
+  assert.equal(messageWasRead({ participants: ["me", "ops:person@example.com"], sender: "ops:person@example.com", createdAt: date }, marks), true);
+  assert.equal(messageWasRead({ channel: "project", room: "one", createdAt: date }, marks), false);
+  assert.equal(messageWasRead({ channel: "team", createdAt: new Date(+date + 1) }, marks), false);
+  assert.deepEqual(messageReadClauses("me", marks)[0], { participants: "me", sender: "ops:person@example.com", createdAt: { $lte: date } });
+  assert.deepEqual(readMark("me", "team", "", date).updateOne.update.$max, { through: date });
+});
+
+test("unread conversation query counts only incoming messages in permitted rooms", async () => {
+  const { unreadConversations } = await import("../app/operations/messaging.mjs");
+  let captured;
+  const ops = { messages: { aggregate(pipeline) { captured = pipeline; return { toArray: async () => [{ _id: { channel: "team", room: "" }, count: 3 }] }; } } };
+  const scope = [{ channel: "team" }, { participants: "me" }];
+  const result = await unreadConversations("me", ops, scope, []);
+  assert.deepEqual(captured[0].$match, { sender: { $ne: "me" }, $or: scope });
+  assert.equal(result[0].count, 3);
 });

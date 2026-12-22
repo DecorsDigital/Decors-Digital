@@ -778,3 +778,59 @@
 @media (prefers-reduced-motion: reduce) {
   .projectWorkspace .board > section { transition: none; }
 }
+
+/* Board columns use the available width, then wrap to the next row. */
+.projectWorkspace .board {
+  grid-auto-flow: row;
+  grid-auto-columns: auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 222px), 1fr));
+  align-items: stretch;
+  overflow: visible;
+  gap: 12px;
+}
+.projectWorkspace .board > section { min-height: 172px; }
+.taskControls { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.shell .taskControls button { min-height: 30px; padding: 4px 7px; font-size: 11px; gap: 4px; background: var(--panel-alt); }
+.shell .taskControls button svg { width: 14px; height: 14px; }
+.shell .taskControls .danger { color: var(--bad-ink); background: var(--bad-bg); }
+.shell .taskControls .danger:hover { border-color: var(--bad-ink); }
+.taskListRow, .taskListHead { display: grid; grid-template-columns: minmax(120px, 2fr) minmax(90px, 1fr) minmax(84px, .8fr) minmax(105px, .85fr); align-items: center; gap: 9px; padding: 9px 14px; min-width: 0; border-bottom: 1px solid var(--faint-line); }
+.taskListRow[data-manages="true"], .taskListHead[data-manages="true"] { grid-template-columns: minmax(120px, 2fr) minmax(85px, 1fr) minmax(85px, .8fr) minmax(110px, .85fr) auto; }
+.taskListRow .taskControls { margin: 0; }
+.taskListRow .status { justify-self: start; }
+.shell .taskListRow .taskTitle { margin: 0; }
+.taskListRow time { font-size: 12px; color: var(--muted); }
+.projectTop .actions { justify-content: flex-end; }
+.projectChatDock { position: fixed; z-index: 48; bottom: 24px; right: 24px; display: grid; justify-items: end; gap: 10px; max-width: calc(100vw - 28px); }
+.shell .projectChatLauncher { background: var(--accent); color: #fff; border-color: var(--accent); min-height: 46px; border-radius: 24px; padding: 10px 17px; box-shadow: 0 7px 25px #18233835; }
+.shell .projectChatLauncher:hover { background: var(--accent); color: #fff; filter: brightness(1.06); }
+.projectChatPopup { display: grid; grid-template-rows: auto minmax(0, 1fr); width: min(390px, calc(100vw - 30px)); height: min(560px, 68dvh); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 18px 48px #17223845; background: var(--panel); overflow: hidden; }
+.projectChatHeader { display: flex; align-items: center; justify-content: space-between; padding: 12px 15px; border-bottom: 1px solid var(--line); gap: 10px; }
+.projectChatHeader > div { min-width: 0; overflow-wrap: anywhere; }
+.projectChatHeader small { display: block; color: var(--muted); font-size: 11px; }
+.shell .projectChatHeader button { min-height: 32px; padding: 4px 10px; font-size: 20px; }
+.conversation[data-popup="true"] { height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
+.conversation[data-popup="true"]:has(.conversationError) { grid-template-rows: auto minmax(0, 1fr) auto; }
+.channelRailTitle { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.shell .channelRailTitle button { min-height: 29px; padding: 3px 6px; font-size: 11px; color: var(--selection); }
+.channelRailTitle button svg { width: 14px; height: 14px; }
+.channelRow { display: flex; align-items: center; min-width: 0; gap: 3px; border-radius: 7px; }
+.shell .channelGroup .channelSelect { flex: 1; justify-content: flex-start; gap: 7px; font-weight: 450; min-width: 0; text-overflow: ellipsis; }
+.shell .channelGroup .channelRow[data-unread="true"] .channelSelect { font-weight: 730; color: var(--ink); }
+.shell .channelGroup .channelSelect .channelName { display: block; font: inherit; color: inherit; width: auto; height: auto; min-width: 0; flex: 1; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chatUnreadBadge, .shell .channelGroup .channelSelect .chatUnreadBadge { display: inline-flex; flex: none; justify-content: center; align-items: center; min-width: 21px; width: auto; height: 21px; background: var(--accent); color: #fff; font-size: 11px; border-radius: 999px; padding: 0 5px; font-weight: 700; }
+.shell .projectChatLauncher .chatUnreadBadge { background: white; color: #4d39b9; }
+.shell .channelGroup .markReadButton { flex: none; min-height: 29px; padding: 4px; color: var(--muted); border-color: transparent; }
+.shell .channelGroup .markReadButton:hover { background: var(--hover); color: var(--selection); }
+.markReadButton svg { width: 15px; height: 15px; }
+@media(max-width: 900px) {
+  .taskListRow[data-manages="true"], .taskListHead[data-manages="true"] { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .taskListHead { display: none; }
+  .taskListRow[data-manages="true"] .taskControls { grid-column: 1 / -1; }
+}
+@media(max-width: 760px) {
+  .projectWorkspace .board { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+  .projectChatDock { right: 12px; bottom: 12px; }
+  .projectChatPopup { height: min(520px, 67dvh); }
+  .projectTop .actions { justify-content: flex-start; }
+}

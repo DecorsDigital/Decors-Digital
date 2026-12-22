@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
+  Edit: "M4 16v4h4l12-12-4-4L4 16z M14 6l4 4",
+  Check: "m5 12 4 4L19 6",
   Back: "M20 12H4 M10 6l-6 6 6 6",
   Chevron: "m9 6 6 6-6 6",
   Preview: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",

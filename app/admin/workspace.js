@@ -81,7 +81,11 @@ export default function Workspace() {
   const [more, setMore] = useState(null);
   const [requestType, setRequestType] = useState("");
   const [reportMode, setReportMode] = useState("month");
-  const [unread, setUnread] = useState(0);
+  const [messageState, setMessageState] = useState({ count: 0, conversations: {}, directContacts: [] });
+  const unread = messageState.count;
+  const unreadVersion = useRef(0);
+  const [markingRead, setMarkingRead] = useState(false);
+  const [chatPopupProject, setChatPopupProject] = useState("");
   const [muteMessages, setMuteMessages] = useState(false);
   const [payrollSummary, setPayrollSummary] = useState({ basic: 0, additions: 0, deductions: 0 });
   const netDraft = payrollSummary.basic + payrollSummary.additions - payrollSummary.deductions;
@@ -165,11 +169,27 @@ export default function Workspace() {
   useLiveRefresh(refreshSection, 5000, hasData && ["Announcements", "Rating"].includes(tab));
 
   const refreshMessageBadge = useCallback(async () => {
+    const version = ++unreadVersion.current;
     const response = await fetch(endpoint + "?messagesUnread=1", { cache: "no-store" });
-    if (response.ok) setUnread((await response.json()).count);
+    if (response.ok) {
+      const result = await response.json();
+      if (version === unreadVersion.current) setMessageState({ count: result.count || 0, conversations: result.conversations || {}, directContacts: result.directContacts || [] });
+    }
   }, []);
-  useLiveRefresh(refreshMessageBadge, 5000, hasData && !muteMessages);
-  useEffect(() => { if (hasData && !muteMessages) void refreshMessageBadge().catch(() => {}); }, [tab, thread, hasData, muteMessages, refreshMessageBadge]);
+  useLiveRefresh(refreshMessageBadge, 5000, hasData);
+  useEffect(() => { if (hasData) void refreshMessageBadge().catch(() => {}); }, [tab, thread, hasData, refreshMessageBadge]);
+  async function markMessagesRead(target) {
+    if (markingRead) return;
+    setMarkingRead(true); setError("");
+    try {
+      const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "markMessagesRead", target }) });
+      if (!response.ok) throw new Error((await response.json()).message || "Could not mark messages as read.");
+      await refreshMessageBadge();
+      notifyWorkspaceChanged();
+    } catch (failure) { setError(failure.message); }
+    finally { setMarkingRead(false); }
+  }
 
   const refreshAttendance = useCallback(async () => {
     const version = ++attendanceVersion.current;
@@ -196,6 +216,7 @@ export default function Workspace() {
     if (next === tab) return;
     setNavigation((previous) => [...previous, { tab, projectId, thread }].slice(-30));
     setTabState(next);
+    setChatPopupProject("");
     setNavOpen(false);
     window.scrollTo({ top: 0 });
   }
@@ -203,7 +224,7 @@ export default function Workspace() {
   function goBack() {
     const previous = navigation.at(-1);
     setNavigation((history) => history.slice(0, -1));
-    setOpenedTask(""); setEditTask(false);
+    setOpenedTask(""); setEditTask(false); setChatPopupProject("");
     setTabState(previous?.tab || "Overview");
     if (previous?.tab === "Projects") {
       setProjectId(previous.projectId);
@@ -220,6 +241,7 @@ export default function Workspace() {
     if (tab === "Projects" && project && project !== (projectId || data?.projects[0]?._id)) {
       setNavigation((previous) => [...previous, { tab, projectId: projectId || data?.projects[0]?._id, thread }].slice(-30));
     }
+    setChatPopupProject("");
     focusProject.current = { project, task };
     setProjectId(project);
     setOpenedTask(task);
@@ -310,7 +332,7 @@ export default function Workspace() {
           }
         }
         await load().catch(() => {});
-        setNotice(input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
+        setNotice(input.action === "deleteProject" ? "Project deleted." : input.action === "deleteTask" ? "Task deleted." : input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
       }
       notifyWorkspaceChanged();
       return true;
@@ -344,7 +366,7 @@ export default function Workspace() {
   const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, ownBankDetails, bankProfiles = [] } = data;
   const banking = new Map(bankProfiles.map((item) => [item._id, item]));
   const selectedBank = banking.get(payrollEmployee);
-  const pendingDetails = access.accounts ? people.flatMap((person) => ["profile", "bank"].filter((section) => person.detailReview?.[section]?.status === "Pending").map((section) => ({ person, section, review: person.detailReview[section] }))) : [];
+  const pendingDetails = access.accounts ? people.flatMap((person) => ["username", "bank"].filter((section) => person.detailReview?.[section]?.status === "Pending").map((section) => ({ person, section, review: person.detailReview[section] }))) : [];
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || projects.find((project) => project.manager === id)?.managerName || (id === "admin" ? "Administrator" : "Team member");
@@ -354,8 +376,9 @@ export default function Workspace() {
   const openedRecord = tasks.find((task) => task._id === openedTask);
   const project = projects.find((item) => item._id === (openedRecord?.project || projectId)) || projects[0];
   const manages = project && (access.accounts || me.id === project.manager);
-  const priorContacts = [...new Map(messages.filter((item) => item.participants && item.sender !== me.id && !activePeople.some((person) => person._id === item.sender))
-    .map((item) => [item.sender, item.senderName])).entries()];
+  const priorContacts = [...new Map([...messageState.directContacts,
+    ...messages.filter((item) => item.participants && item.sender !== me.id).map((item) => [item.sender, item.senderName])]
+    .filter(([id]) => id !== me.id && !activePeople.some((person) => person._id === id))).entries()];
   const board = tasks.filter((task) => task.project === project?._id && matchesAssignees(task, assigneeFilter) && (task.name + " " + (task.detail || "")).toLowerCase().includes(taskSearch.toLowerCase()));
   const visibleAttendancePerson = (access.people && people.find((person) => person._id === attendancePerson)) || me;
   const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
@@ -367,6 +390,19 @@ export default function Workspace() {
   const canReviewTask = (task) => Boolean(project && taskReviewer(task, project, { id: me.id, access }));
   const isAssigned = (task) => assigneeIds(task).includes(me.id);
   const openTask = (task) => { setOpenedTask(task._id); setEditTask(false); setError(""); };
+  const editTaskFromBoard = (task) => { openTask(task); setEditTask(true); };
+  const deleteTask = (task) => confirmAction("Delete task?", "Remove “" + task.name + "” from the board. Recorded time and comments will be retained in storage.", "Delete task", async () => {
+    if (await submit({ action: "deleteTask", id: task._id })) {
+      if (openedTask === task._id) closeTask();
+    }
+  }, true);
+  const deleteProject = () => confirmAction("Delete project?", "Remove “" + project.name + "” and its tasks from the active workspace. Recorded time and comments will be retained in storage.", "Delete project", async () => {
+    if (await submit({ action: "deleteProject", id: project._id })) {
+      setProjectId(""); setOpenedTask(""); setEditTask(false); setChatPopupProject(""); setProjectDialog("");
+      focusProject.current = { project: "", task: "" };
+      setTaskSearch(""); setAssigneeFilter([]);
+    }
+  }, true);
   const closeTask = () => { setOpenedTask(""); setEditTask(false); if (project) { setProjectId(project._id); focusProject.current = { project: project._id, task: "" }; } };
   const moveTask = (task, status) => {
     if (status === "Changes Requested") { setError(""); setRevisionTask(task); }
@@ -393,6 +429,8 @@ export default function Workspace() {
       if (event.clientX > box.right - 38) boardRef.current.scrollLeft += 30;
       else if (event.clientX < box.left + 38) boardRef.current.scrollLeft -= 30;
     }
+    if (event.clientY > window.innerHeight - 55) window.scrollBy(0, 30);
+    else if (event.clientY < 100) window.scrollBy(0, -30);
     const status = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-kanban-status]")?.dataset.kanbanStatus || "";
     setDropStatus(allowedDrop(drag.id, status) ? status : "");
   }
@@ -405,6 +443,7 @@ export default function Workspace() {
     ["Workspace", [["team", "General"]]],
     ["Projects", chatProjects],
     ["Clients", chatClients],
+    ["Task comments", tasks.filter((item) => messageState.conversations["task:" + item._id] || thread === "task:" + item._id).map((item) => ["task:" + item._id, item.name])],
     ["Direct messages", [...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => ["direct:" + id, name])],
   ];
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
@@ -438,7 +477,7 @@ export default function Workspace() {
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
           </select></label>
-          <WorkspaceInbox onNavigate={openNotification} activeThread={tab === "Messages" ? thread : tab === "Projects" && openedTask ? "task:" + openedTask : ""} />
+          <WorkspaceInbox onNavigate={openNotification} activeThread={tab === "Messages" ? thread : tab === "Projects" && openedTask ? "task:" + openedTask : tab === "Projects" && chatPopupProject ? "project:" + chatPopupProject : ""} />
         </div>
       </header>
       {busy && !publishing && <WorkspaceLoader overlay />}
@@ -588,7 +627,7 @@ export default function Workspace() {
             </div>
             <div className={styles.actions}>
               {access.projects && <><button type="button" onClick={() => (setError(""), setProjectDialog("client"))}>New client</button><button type="button" onClick={() => (setError(""), setProjectDialog("project"))}><Icon name="Plus" /> New project</button></>}
-              {manages && <button className={styles.primary} type="button" onClick={() => (setError(""), setProjectDialog("task"))}><Icon name="Plus" /> New task</button>}
+              {manages && <><button type="button" onClick={() => (setError(""), setProjectDialog("edit"))}><Icon name="Edit" /> Edit project</button><button className={styles.danger} type="button" onClick={deleteProject}><Icon name="Delete" /> Delete project</button><button className={styles.primary} type="button" onClick={() => (setError(""), setProjectDialog("task"))}><Icon name="Plus" /> New task</button></>}
             </div>
           </header>
           {project ? <>
@@ -600,7 +639,7 @@ export default function Workspace() {
               <div className={styles.projectPeople}>
                 <div><span className={styles.fieldLabel}>Assignees</span><AvatarStack ids={project.members || []} nameOf={personName} showNames /></div>
                 <div><span className={styles.fieldLabel}>Project manager</span><AvatarStack ids={[project.manager].filter(Boolean)} nameOf={personName} showNames /></div>
-                <div className={styles.actions}>{manages && <button type="button" onClick={() => (setError(""), setProjectDialog("edit"))}>Edit team &amp; details</button>}<button type="button" onClick={() => { setThread("project:" + project._id); setTab("Messages"); }}><Icon name="Messages" /> Chat</button></div>
+
               </div>
             </div>
             <div className={styles.projectToolbar}>
@@ -613,17 +652,18 @@ export default function Workspace() {
               <MemberPicker label="Filter assignees" options={projectMembers} value={assigneeFilter} onChange={setAssigneeFilter} placeholder="All assignees" />
             </div>
             {projectView === "list" && <div className={styles.taskList} aria-label="Tasks">
-              <div className={styles.taskListHead}><span>Task</span><span>Assignees</span><span>Due date</span><span>Status</span></div>
-              {board.length ? board.map((task) => <button key={task._id} onClick={() => openTask(task)}>
-                <strong>{task.name}</strong><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><time>{task.deadline}</time>
+              <div className={styles.taskListHead} data-manages={Boolean(manages)}><span>Task</span><span>Assignees</span><span>Due date</span><span>Status</span>{manages && <span>Actions</span>}</div>
+              {board.length ? board.map((task) => <div key={task._id} className={styles.taskListRow} data-manages={Boolean(manages)}>
+                <button className={styles.taskTitle} onClick={() => openTask(task)}>{task.name}</button><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><time>{task.deadline}</time>
                 <span className={styles.status} data-status={task.status}>{task.status}</span>
-              </button>) : <p className={styles.emptyProject}>No tasks match these filters.</p>}
+                {manages && <TaskControls task={task} edit={editTaskFromBoard} remove={deleteTask} />}
+              </div>) : <p className={styles.emptyProject}>No tasks match these filters.</p>}
             </div>}
             {taskDraft && <TaskWindow title={taskDraft.name} projectTitle={project.name} close={closeTask}>
               <div className={styles.taskWindowBody}>
                 <section className={styles.taskDetails} aria-label="Task details">
                   {error && <p className={styles.alert} role="alert">{error}</p>}
-                  {manages && <div className={styles.row}><span className={styles.fieldLabel}>Task details</span><button onClick={() => setEditTask(!editTask)}>{editTask ? "Cancel edit" : "Edit details"}</button></div>}
+                  {manages && <div className={styles.row}><span className={styles.fieldLabel}>Task details</span><div className={styles.actions}><button onClick={() => setEditTask(!editTask)}><Icon name="Edit" />{editTask ? "Cancel edit" : "Edit task"}</button><button className={styles.danger} onClick={() => deleteTask(taskDraft)}><Icon name="Delete" /> Delete task</button></div></div>}
                   {editTask ? <TaskForm key={taskDraft._id} project={project} projectMembers={projectMembers} task={taskDraft} submit={async (values) => {
                     const saved = await submit(values);
                     if (saved) setEditTask(false);
@@ -653,7 +693,7 @@ export default function Workspace() {
                     {taskDraft.revisions?.length > 0 && <section className={styles.revisionHistory}><h3>Revision feedback</h3>{[...taskDraft.revisions].reverse().map((entry, index) => <article key={entry.date + index}><strong>{entry.byName}</strong><time>{dhakaDateLabel(entry.date)}</time><p>{entry.note}</p></article>)}</section>}
                   </>}
                 </section>
-                <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} compact />
+                <Conversation key={taskDraft._id} channel="task" room={taskDraft._id} title="Task comments" me={me} submit={submit} busy={busy} onRead={refreshMessageBadge} compact />
               </div>
             </TaskWindow>}
             {projectView === "board" && <div ref={boardRef} className={styles.board} data-dragging={Boolean(dragId)} tabIndex={0} aria-label="Kanban columns">{statuses.map((status) => {
@@ -697,12 +737,22 @@ export default function Workspace() {
                   <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime}>{formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
                   {timer?.task === task._id ? <button className={styles.cardControl} onClick={() => submit({ action: "stopTimer" })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /> Stop</button> :
                     (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} onClick={() => submit({ action: "startTimer", task: task._id })}><Icon name="Attendance" /> Start timer</button>}
+                  {manages && <TaskControls task={task} edit={editTaskFromBoard} remove={deleteTask} />}
                   {moves.length > 0 && <select aria-label={"Move " + task.name} className={styles.cardMove} value="" onChange={(event) => moveTask(task, event.target.value)}>
                     <option value="" disabled>Move task</option>{moves.map((to) => <option key={to}>{to}</option>)}
                   </select>}
                 </article>;
               }} /></section>;
             })}</div>}
+            <div className={styles.projectChatDock}>
+              {chatPopupProject === project._id && <section className={styles.projectChatPopup} aria-label="Project chat popup">
+                <div className={styles.projectChatHeader}><div><strong>{project.name}</strong><small>Project chat</small></div><button type="button" aria-label="Close project chat" title="Close project chat" onClick={() => setChatPopupProject("")}>×</button></div>
+                <Conversation key={project._id} channel="project" room={project._id} title="Project chat" me={me} submit={submit} busy={busy} onRead={refreshMessageBadge} popup />
+              </section>}
+              <button className={styles.projectChatLauncher} type="button" aria-expanded={chatPopupProject === project._id} aria-label={chatPopupProject === project._id ? "Close project chat popup" : "Open project chat"} onClick={() => setChatPopupProject(chatPopupProject === project._id ? "" : project._id)}>
+                <Icon name="Messages" /> <span>Project chat</span>{messageState.conversations["project:" + project._id] > 0 && <span className={styles.chatUnreadBadge}>{messageState.conversations["project:" + project._id]}</span>}
+              </button>
+            </div>
           </> : <div className={styles.emptyProject}><h2>No projects available</h2><p>{access.projects ? "Create a client and project to get started." : "Projects assigned to you will appear here."}</p></div>}
         </section>}
         {tab === "Time" && <>
@@ -778,23 +828,31 @@ export default function Workspace() {
         {tab === "Messages" && <section className={styles.messaging} aria-label="Workspace chat">
           <button className={styles.channelToggle} onClick={() => setShowChannels(!showChannels)} aria-expanded={showChannels}>Channels · {chatTitle}</button>
           <nav className={styles.channelRail} data-open={showChannels} aria-label="Chat channels">
+            <div className={styles.channelRailTitle}><strong>Conversations</strong>{unread > 0 && <button type="button" disabled={markingRead} onClick={() => markMessagesRead("all")} title="Mark all conversations as read" aria-label="Mark all messages as read"><Icon name="Check" /> Mark all read</button>}</div>
             <label>Find a channel or teammate<input type="search" value={channelSearch} onChange={(event) => setChannelSearch(event.target.value)} placeholder="Search conversations" /></label>
             {chatGroups.map(([group, items]) => {
               const matches = items.filter(([, title]) => title.toLowerCase().includes(channelSearch.trim().toLowerCase()));
               return matches.length > 0 && <div key={group} className={styles.channelGroup}>
                 <h2>{group}</h2>
-                {matches.map(([id, title]) => <button key={id} onClick={() => { setThread(id); setShowChannels(false); }} aria-current={id === thread ? "true" : undefined}>
-                  <span aria-hidden="true">{id.startsWith("direct:") ? title.slice(0, 1).toUpperCase() : "#"}</span>{title}
-                </button>)}
+                {matches.map(([id, title]) => {
+                  const unreadCount = messageState.conversations[id] || 0;
+                  return <div className={styles.channelRow} key={id} data-unread={unreadCount > 0}>
+                    <button className={styles.channelSelect} onClick={() => { setThread(id); setShowChannels(false); }} aria-current={id === thread ? "true" : undefined} aria-label={title + (unreadCount ? ", " + unreadCount + " unread" : "")}>
+                      <span className={styles.channelAvatar} aria-hidden="true">{id.startsWith("direct:") ? title.slice(0, 1).toUpperCase() : "#"}</span><span className={styles.channelName}>{title}</span>
+                      {unreadCount > 0 && <span className={styles.chatUnreadBadge}>{unreadCount > 99 ? "99+" : unreadCount}</span>}
+                    </button>
+                    {unreadCount > 0 && <button className={styles.markReadButton} type="button" disabled={markingRead} aria-label={"Mark " + title + " as read"} title="Mark as read" onClick={() => markMessagesRead(id)}><Icon name="Check" /></button>}
+                  </div>;
+                })}
               </div>;
             })}
             {!chatGroups.some(([, items]) => items.some(([, title]) => title.toLowerCase().includes(channelSearch.trim().toLowerCase()))) && <p>No matching conversations.</p>}
           </nav>
-          <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} />
+          <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} onRead={refreshMessageBadge} />
         </section>}
         {tab === "People" && access.accounts && <Panel title="Employee detail change requests">
           <Rows items={pendingDetails.map((item) => ({ ...item, _id: item.person._id + ":" + item.section }))} empty="No change requests awaiting review." render={({ person, section, review }) => <>
-            <strong>{person.name} · {section === "bank" ? "Banking details" : "Profile details"}</strong>
+            <strong>{person.name} · {section === "bank" ? "Banking details" : "Username"}</strong>
             <p>{review.reason}</p>
             <div className={styles.actions}>{["Approved", "Declined"].map((decision) => <button key={decision} className={decision === "Declined" ? styles.danger : styles.primary}
               onClick={() => submit({ action: "decideDetailsReview", id: person._id, section, decision, requestedAt: review.requestedAt })}>{decision === "Approved" ? "Approve one edit" : "Decline request"}</button>)}</div>
@@ -835,19 +893,21 @@ export default function Workspace() {
         {tab === "Profile" && <>
           <Panel title="Username">
             <p>Current username: <strong>{me.username || "Not set"}</strong>. You can also sign in with your work email.</p>
+            <DetailsReview section="username" review={me.detailReview?.username} submit={submit}>
             <Form action="updateUsername" submit={submit} label="Save username" keepValues>
               <Field key={me.username} name="username" label="New username" defaultValue={me.username?.includes("@") ? "" : me.username}
                 maxLength={30} pattern={usernamePattern} autoComplete="username" autoCapitalize="none" spellCheck={false} aria-describedby="change-username-help" />
             </Form>
             <p id="change-username-help">{usernameHelp}</p>
+            </DetailsReview>
           </Panel>
           <Panel title="My profile">
             <dl className={styles.profileDetails}>
               {[["Employee ID", me.employeeId], ["Name", me.name], ["Work email", me.email], ["Employee role", me.designation], ["Department", me.department], ["Joining date", me.joined], ["Contact number", me.phone], ["Address", me.address], ["Emergency contact", me.emergencyContact]].map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
             </dl>
-            <DetailsReview section="profile" review={me.detailReview?.profile} submit={submit}>
-              <Form action="updateProfile" submit={submit} label="Save profile details">
+            <p>You can update these profile details directly. Your sign-in email, employee ID, and workspace permissions are managed separately.</p>
+              <Form action="updateProfile" submit={submit} label="Save profile details" keepValues>
                 <Field name="name" label="Full name" maxLength={120} defaultValue={me.name} />
                 <Field name="designation" label="Employee role" options={[...new Set([...designations, me.designation].filter(Boolean))]} defaultValue={me.designation} />
                 <Field name="department" label="Department" options={[...new Set([...departments, me.department].filter(Boolean))]} defaultValue={me.department} />
@@ -856,14 +916,13 @@ export default function Workspace() {
                 <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
                 <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
               </Form>
-            </DetailsReview>
           </Panel>
           <Panel title="Payroll banking details">
             {ownBankDetails && <dl className={styles.profileDetails}>
               {[["Account holder", ownBankDetails.holder], ["Bank", ownBankDetails.bankName], ["Branch", ownBankDetails.branch], ["Account number", ownBankDetails.account], ["Routing number", ownBankDetails.routing]].map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
             </dl>}
-            <DetailsReview section="bank" review={me.detailReview?.bank} submit={submit} firstSave={!ownBankDetails}>
+            <DetailsReview section="bank" review={me.detailReview?.bank} submit={submit}>
               <Form action="saveBankDetails" submit={submit} label="Save banking details">
                 <Field name="holder" label="Account holder name" maxLength={100} defaultValue={ownBankDetails?.holder} />
                 <Field name="bankName" label="Bank name" maxLength={100} defaultValue={ownBankDetails?.bankName} />
@@ -940,6 +999,13 @@ function TimerClock({ start }) {
   }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
   return <strong className={styles.timer}>{[Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":")}</strong>;
+}
+
+function TaskControls({ task, edit, remove }) {
+  return <div className={styles.taskControls}>
+    <button type="button" title="Edit task" aria-label={"Edit task " + task.name} onClick={() => edit(task)}><Icon name="Edit" /> Edit</button>
+    <button type="button" title="Delete task" aria-label={"Delete task " + task.name} className={styles.danger} onClick={() => remove(task)}><Icon name="Delete" /> Delete</button>
+  </div>;
 }
 
 function ProjectForm({ project, clients, employeeOptions, managerOptions, me, submit }) {

@@ -17,7 +17,7 @@ async function load(path, signal) {
   return body;
 }
 
-function useLiveFeed(path, interval) {
+function useLiveFeed(path, interval, onRead) {
   const [feed, setFeed] = useState({ path: "", rows: [], error: "" });
   const ref = useRef(null);
   const refresh = useCallback(async () => {
@@ -26,11 +26,11 @@ function useLiveFeed(path, interval) {
     ref.current = controller;
     try {
       const rows = await load(path, controller.signal);
-      if (!controller.signal.aborted) setFeed({ path, rows, error: "" });
+      if (!controller.signal.aborted) { setFeed({ path, rows, error: "" }); if (onRead) void onRead().catch(() => {}); }
     } catch (error) {
       if (!controller.signal.aborted) setFeed((old) => ({ path, rows: old.path === path ? old.rows : [], error: error.message }));
     }
-  }, [path]);
+  }, [path, onRead]);
   useLiveRefresh(refresh, interval);
   useEffect(() => () => ref.current?.abort(), [path]);
   return { rows: feed.path === path ? feed.rows : [], error: feed.path === path ? feed.error : "",
@@ -204,9 +204,9 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
   </>;
 }
 
-export function Conversation({ channel, room, title, me, submit, busy, compact = false }) {
+export function Conversation({ channel, room, title, me, submit, busy, compact = false, popup = false, onRead }) {
   const path = "?" + new URLSearchParams({ channel, room });
-  const { rows, error, loading, refresh } = useLiveFeed(path, 4000);
+  const { rows, error, loading, refresh } = useLiveFeed(path, 4000, onRead);
   const [body, setBody] = useState("");
   const [file, setFile] = useState(null);
   const history = useRef(null);
@@ -246,8 +246,8 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
     } finally { sending.current = false; }
   }
 
-  return <section className={styles.conversation} data-compact={compact} aria-label={title}>
-    <header className={styles.conversationHeader}><Icon name="Messages" /><h2>{title}</h2></header>
+  return <section className={styles.conversation} data-compact={compact} data-popup={popup} aria-label={title}>
+    {!popup && <header className={styles.conversationHeader}><Icon name="Messages" /><h2>{title}</h2></header>}
     {error && <p className={styles.conversationError} role="alert">{error} <button onClick={refresh}>Retry</button></p>}
     <div ref={history} className={styles.conversationHistory} tabIndex={0} aria-label="Message history"
       onScroll={(event) => { const box = event.currentTarget; follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60; }}>
