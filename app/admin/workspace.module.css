@@ -834,3 +834,63 @@
   .projectChatPopup { height: min(520px, 67dvh); }
   .projectTop .actions { justify-content: flex-start; }
 }
+
+/* Meals and independent feedback sections */
+.iconHeading { display: flex; align-items: center; gap: 9px; }
+.iconHeading svg { color: var(--accent); width: 19px; height: 19px; }
+.feedbackGrid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(280px,100%),1fr)); gap: 16px; align-items: start; }
+.feedbackStack { display: grid; gap: 16px; }
+.ratingForm { display: grid; gap: 12px; }
+.ratingForm > button { justify-self: start; }
+.stars { display: inline-flex; align-items: center; gap: 5px; width: max-content; max-width: 100%; }
+.shell .stars button, .stars span { display: grid; place-items: center; padding: 4px; border: 0; background: transparent; color: var(--muted); min-height: 32px; }
+.shell .stars button svg { width: 30px; height: 30px; }
+.stars span svg { width: 16px; height: 16px; }
+.stars span { padding: 0; min-height: 20px; }
+.shell .stars [data-filled="true"] { color: #d99820; }
+.stars [data-filled="true"] svg { fill: #f7b934; stroke: #d99820; }
+.shell .stars button:hover { color: #d99820; background: var(--accent-soft); }
+.feedbackDone { display: flex; align-items: center; gap: 8px; }
+.feedbackDone svg { color: #269d78; }
+.feedbackTableWrap { overflow-x: auto; min-width: 0; }
+.feedbackTable { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+.feedbackTable th, .feedbackTable td { padding: 12px 10px; border-bottom: 1px solid var(--line); }
+.feedbackTable th { font-size: 12px; color: var(--muted); font-weight: 650; }
+.feedbackTable tr:last-child td { border-bottom: 0; }
+.ratingAverage { display: flex; align-items: center; gap: 10px; }
+.feedbackComments { border-top: 1px solid var(--line); padding: 14px 6px 0; }
+.feedbackComments article { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.feedbackComments small { color: var(--muted); }
+.weekNavigation { display: flex; gap: 6px; align-items: center; }
+.shell .weekNavigation button { min-height: 34px; padding: 6px 10px; }
+.weekNavigation svg { width: 15px; }
+.mealForm { display: grid; gap: 14px; }
+.mealGrid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(172px,100%),1fr)); gap: 10px; }
+.mealDay { min-width: 0; min-height: 160px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; align-content: start; gap: 8px; }
+.mealDay[data-today="true"] { border-color: var(--accent); box-shadow: inset 0 3px var(--accent); }
+.mealDayHeading { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mealDayHeading svg { color: var(--muted); width: 17px; }
+.todayLabel { font-size: 10px; border-radius: 5px; padding: 2px 5px; background: var(--accent-soft); color: var(--link); }
+.mealDay small { color: var(--muted); }
+.mealMenu { white-space: pre-wrap; line-height: 1.65; }
+.mealLabel textarea { width: 100%; min-width: 0; resize: vertical; }
+@media(max-width: 640px) {
+  .mealGrid { grid-template-columns: 1fr; }
+  .mealDay { min-height: 100px; }
+  .feedbackTable td,.feedbackTable th { padding: 10px 5px; }
+  .ratingAverage { gap: 5px; flex-wrap: wrap; }
+}
+.mentionComposer { position: relative; min-width: 0; }
+.mentionComposer textarea { width: 100%; }
+.mentionPicker { position: absolute; bottom: 100%; left: 0; width: min(320px, 100%); z-index: 20; display: grid; gap: 3px; padding: 5px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); box-shadow: 0 10px 30px #11182736; max-height: 250px; overflow-y: auto; }
+.shell .mentionPicker button { width: 100%; justify-content: flex-start; border-color: transparent; text-align: left; padding: 7px; }
+.mentionPicker button span:last-child { min-width: 0; }
+.mentionPicker small, .mentionPicker strong { display: block; }
+.mentionPicker small { color: var(--muted); font-size: 11px; }
+.shell .mentionPicker button[aria-selected="true"] { background: var(--accent-soft); color: var(--link); }
+.mentionText { color: var(--link); background: var(--accent-soft); border-radius: 4px; padding: 1px 3px; font-weight: 650; }
+.desktopControls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.desktopControls > div { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 135px; }
+.desktopControls strong, .desktopControls small { display: block; }
+.desktopControls small { font-size: 11px; color: var(--muted); }
+.shell .desktopControls button { font-size: 11px; min-height: 30px; padding: 5px 8px; }

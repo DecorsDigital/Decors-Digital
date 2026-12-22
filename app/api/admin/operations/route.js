@@ -1,3 +1,4 @@
+import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients } from "../../../operations/feedback.mjs";
 import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
 import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
@@ -16,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { datedRequestTypes, ratingFields, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -92,7 +93,7 @@ async function context(request) {
 }
 
 function collections(db) {
-  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details", "announcements", "announcement_delivery", "ratings", "message_reads", "project_events"]
+  return Object.fromEntries(["attendance", "requests", "clients", "projects", "tasks", "payroll", "messages", "settings", "leave_balances", "time_entries", "timers", "inbox", "bank_details", "announcements", "announcement_delivery", "ratings", "feedback", "meal_menus", "message_reads", "project_events"]
     .map((name) => [name, db.collection("ops_" + name)]));
 }
 
@@ -122,6 +123,62 @@ async function conversationFilter(actor, ops, channel, room) {
     throw new RequestError("Choose a valid chat channel.");
   }
   return { channel, room: roomId };
+}
+
+async function mentionCandidates(actor, ops, channel, room) {
+  await conversationFilter(actor, ops, channel, room);
+  const ids = new Set();
+  if (channel === "direct") ids.add(room);
+  else if (channel !== "team") {
+    const task = channel === "task" ? await ops.tasks.findOne({ _id: room, ...activeRecord }) : null;
+    const projects = await ops.projects.find({ ...activeRecord, ...(channel === "client" ? { client: room } : { _id: task?.project || room }) },
+      { projection: { members: 1, manager: 1, managerName: 1 } }).toArray();
+    for (const project of projects) for (const id of teamIds(project)) ids.add(id);
+  }
+  const people = await actor.users.find({ workspaceAccount: true, isActive: true, _id: channel === "team" ? { $ne: actor.id } : { $in: [...ids].filter((id) => id !== actor.id) } },
+    { projection: { name: 1 } }).sort({ name: 1 }).toArray();
+  // Administrator accounts live in a separate collection; expose only names and IDs.
+  const adminIds = [...ids].filter((id) => /^[a-f0-9]{24}$/i.test(id) && id !== actor.id).map((id) => new ObjectId(id));
+  const admins = channel === "team" || adminIds.length ? await actor.client.db("decors_digital").collection("admins").find(
+    { role: "admin", isActive: { $ne: false }, ...(channel === "team" ? {} : { _id: { $in: adminIds } }) }, { projection: { name: 1, username: 1 } }).toArray() : [];
+  const adminPeople = admins.map((person) => ({ _id: String(person._id), name: person.name || "Administrator" }));
+  if ((channel === "team" || ids.has("admin")) && process.env.ADMIN_USERNAME) adminPeople.push({ _id: "admin", name: "Administrator" });
+  const unique = new Map([...people, ...adminPeople].filter((person) => person._id !== actor.id).map((person) => [person._id, person]));
+  return [...unique.values()];
+}
+
+async function mealView(actor, ops, day) {
+  const today = dhakaDate(new Date());
+  const start = weekStart(day);
+  const menu = await ops.meal_menus.findOne({ _id: start }, { projection: { days: 1 } });
+  return { today, start, days: menuDays(start).map((entry) => ({ ...entry, menu: menu?.days?.[entry.day] || "" })),
+    submitted: feedbackSubmitted(actor.profile, "meal", today) };
+}
+async function feedbackView(actor, ops) {
+  const today = dhakaDate(new Date());
+  const submitted = Object.fromEntries(feedbackCategories.map(({ id }) => [id, feedbackSubmitted(actor.profile, id, today)]));
+  if (!actor.access.accounts) return { today, submitted };
+  const rows = await ops.feedback.aggregate([
+    { $group: { _id: { category: "$category", period: "$period" }, count: { $sum: 1 }, average: { $avg: "$score" } } },
+    { $match: { count: { $gte: 3 } } }, { $sort: { "_id.period": -1 } }, { $limit: 180 },
+  ]).toArray();
+  const summary = Object.fromEntries(feedbackCategories.map(({ id }) => [id, rows.filter((row) => row._id.category === id).slice(0, id === "meal" ? 30 : 12).map((row) => ({ period: row._id.period, count: row.count, average: row.average }))]));
+  // Keep old culture scores accessible, without reinterpreting prior meal/balance scores as new categories.
+  const legacy = await ops.ratings.aggregate([
+    { $group: { _id: "$month", count: { $sum: 1 }, average: { $avg: "$culture" }, meal: { $avg: "$meal" }, balance: { $avg: "$balance" } } },
+    { $match: { count: { $gte: 3 } } }, { $sort: { _id: -1 } }, { $limit: 12 },
+  ]).toArray();
+  // Combine culture cohorts if both old and new forms were used in the same month.
+  for (const row of legacy) {
+    const current = summary.culture.find((entry) => entry.period === row._id);
+    if (current) { current.average = (current.average * current.count + row.average * row.count) / (current.count + row.count); current.count += row.count; }
+    else summary.culture.push({ period: row._id, count: row.count, average: row.average });
+  }
+  summary.culture.sort((a, b) => b.period.localeCompare(a.period));
+  const comments = await ops.feedback.find({ $or: feedbackCategories.map(({ id }) => ({ category: id, period: { $in: rows.filter((row) => row._id.category === id).map((row) => row._id.period) } })), comment: { $ne: "" } },
+    { projection: { _id: 0, category: 1, period: 1, comment: 1 } }).limit(300).toArray();
+  const legacyComments = legacy.length ? await ops.ratings.find({ month: { $in: legacy.map((row) => row._id) }, comment: { $ne: "" } }, { projection: { _id: 0, month: 1, comment: 1 } }).limit(300).toArray() : [];
+  return { today, submitted, summary, comments, legacy, legacyComments };
 }
 
 async function conversationHistory(actor, ops, query) {
@@ -282,23 +339,40 @@ async function mutate(request, actor) {
       await update(users, { _id: employee._id, workspaceAccount: true, isActive: true }, { employeeId: number.toUpperCase() });
       break;
     }
-    case "rateWorkplace": {
-      check(actor.profile.workspaceAccount === true);
-      const scores = Object.fromEntries(ratingFields.map(([name]) => [name, Number(input[name])]));
-      check(Object.values(scores).every((score) => Number.isInteger(score) && score >= 1 && score <= 5), "Rate each category from 1 to 5.", 400);
+    case "saveMealMenu": {
+      check(access.accounts);
+      const start = date(input.start);
+      check(start === weekStart(start), "Choose a Sunday to start the week.", 400);
+      check(input.days && typeof input.days === "object" && !Array.isArray(input.days), "Enter a weekly menu.", 400);
+      const days = Object.fromEntries(menuDays(start).map(({ day }) => {
+        const menu = input.days[day];
+        check(typeof menu === "string" && menu.length <= 800, "Keep each daily menu within 800 characters.", 400);
+        return [day, menu.trim()];
+      }));
+      await ops.meal_menus.updateOne({ _id: start }, { $set: { days, updatedAt: now, updatedBy: id } }, { upsert: true });
+      break;
+    }
+    case "rateFeedback": {
+      check(actor.profile.workspaceAccount === true && actor.profile.isActive === true);
+      const category = input.category;
+      check(feedbackCategories.some((entry) => entry.id === category), "Select a valid feedback category.", 400);
+      const score = Number(input.score);
+      check(validScore(score), "Choose a star rating from 1 to 5.", 400);
       const comment = typeof input.comment === "string" ? input.comment.trim() : "";
       check(comment.length <= 1000, "Keep feedback within 1,000 characters.", 400);
-      const month = today.slice(0, 7);
+      check(category !== "meal" || isMealDay(today), "Meal feedback is available Sunday through Thursday.", 400);
+      const period = feedbackPeriod(category, today);
+      check(!feedbackSubmitted(actor.profile, category, today), "You already submitted feedback for this period.", 409);
+      const path = "feedbackPeriods." + category;
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
-          const marked = await users.updateOne({ _id: id, isActive: true, lastRatingMonth: { $ne: month } }, { $set: { lastRatingMonth: month } }, { session });
-          check(marked.matchedCount, "You already submitted feedback this month.", 409);
-          await ops.ratings.insertOne({ _id: randomUUID(), month, ...scores, comment }, { session });
+          const marked = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, [path]: { $ne: period },
+            ...(category === "culture" ? { lastRatingMonth: { $ne: period } } : {}) }, { $set: { [path]: period } }, { session });
+          check(marked.matchedCount, "You already submitted feedback for this period.", 409);
+          await ops.feedback.insertOne({ _id: randomUUID(), category, period, score, comment }, { session });
         });
-      } finally {
-        await session.endSession();
-      }
+      } finally { await session.endSession(); }
       break;
     }
     case "publishAnnouncement": {
@@ -940,7 +1014,8 @@ async function mutate(request, actor) {
       const message = { _id: randomUUID(), sender: id, senderName: actor.name,
         body: attachment && !input.body?.trim() ? "" : field(input.body, 4000), ...(attachment ? { attachment } : {}), ...record };
       if (room) {
-        await ops.messages.insertOne({ ...message, ...room });
+        const mentions = message.body.includes("@") ? mentionRecipients(message.body, input.mentionIds, await mentionCandidates(actor, ops, input.channel, input.room), input.channel) : { all: false, recipients: [] };
+        await ops.messages.insertOne({ ...message, ...room, mentions });
         break;
       }
       const recipientId = field(input.recipient);
@@ -949,7 +1024,8 @@ async function mutate(request, actor) {
         ? { _id: recipientId, name: prior.senderName }
         : await activeUser(recipientId);
       check(recipient._id !== id, "Choose another team member.", 400);
-      await ops.messages.insertOne({ ...message, participants: [id, recipient._id], recipientName: recipient.name });
+      const mentions = mentionRecipients(message.body, input.mentionIds, [recipient], "direct");
+      await ops.messages.insertOne({ ...message, participants: [id, recipient._id], recipientName: recipient.name, mentions });
       break;
     }
     default:
@@ -986,18 +1062,10 @@ async function handle(request, write) {
       ]).toArray() : [];
       result = notices.map((notice) => ({ ...notice, delivery: counts.filter((row) => row._id.notice === notice._id)
         .map((row) => ({ status: row._id.status, count: row.count })) }));
-    } else if (query.has("ratings")) {
-      const month = dhakaDate(new Date()).slice(0, 7);
-      result = { submitted: actor.profile.lastRatingMonth === month };
-      if (actor.access.accounts) {
-        result.summary = await ops.ratings.aggregate([
-          { $group: { _id: "$month", count: { $sum: 1 }, ...Object.fromEntries(ratingFields.map(([name]) => [name, { $avg: "$" + name }])) } },
-          { $match: { count: { $gte: 3 } } }, { $sort: { _id: -1 } }, { $limit: 12 },
-        ]).toArray();
-        result.comments = await ops.ratings.find({ month: { $in: result.summary.map((item) => item._id) }, comment: { $ne: "" } },
-          { projection: { _id: 0, month: 1, comment: 1 } }).sort({ _id: 1 }).limit(300).toArray();
-      }
-    } else if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
+    } else if (query.has("ratings")) result = await feedbackView(actor, ops);
+    else if (query.has("meals")) result = await mealView(actor, ops, query.get("meals") ? date(query.get("meals")) : dhakaDate(new Date()));
+    else if (query.has("mentionCandidates")) result = await mentionCandidates(actor, ops, query.get("channel"), query.get("room") || "");
+    else if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
     else if (query.has("inbox")) result = await workspaceInbox(actor, ops);
     else if (query.has("channel")) result = await conversationHistory(actor, ops, query);
     else result = await snapshot(actor, request);

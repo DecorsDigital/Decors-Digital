@@ -4,12 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { assigneeIds, teamIds, matchesAssignees, taskReviewer } from "../operations/projects.mjs";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
-import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, ratingFields, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
+import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
 import { Brand, ConfirmationDialog, Icon, WorkspaceLoader } from "./workspace-ui";
 import { WorkspaceInbox, Conversation, TaskWindow, PdfPreview } from "./workspace-panels";
 import { usernameHelp, usernamePattern } from "../operations/username.mjs";
 import { departments, designations } from "../operations/employee.mjs";
 import AttendanceMap from "./attendance-map";
+import { Meals, Ratings } from "./feedback-panels";
 import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
 
@@ -32,6 +33,7 @@ const descriptions = {
   Announcements: "Read office notices and announcements.",
   Requisition: "Submit supply and service requests or review employee needs.",
   Rating: "Share anonymous workplace feedback.",
+  Meals: "View the weekly menu and share daily meal feedback.",
   Profile: "Review your employment details and update your contact information.",
 };
 const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", employee: "Employee" };
@@ -447,7 +449,7 @@ export default function Workspace() {
     ["Direct messages", [...employeeOptions.filter(([id]) => id !== me.id), ...priorContacts].map(([id, name]) => ["direct:" + id, name])],
   ];
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
-  const tabs = ["Overview", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Rating", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
+  const tabs = ["Overview", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "Rating", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 
   return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed} data-workspace-tab={tab}>
     <aside className={styles.sidebar}>
@@ -477,7 +479,7 @@ export default function Workspace() {
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
           </select></label>
-          <WorkspaceInbox onNavigate={openNotification} activeThread={tab === "Messages" ? thread : tab === "Projects" && openedTask ? "task:" + openedTask : tab === "Projects" && chatPopupProject ? "project:" + chatPopupProject : ""} />
+          <WorkspaceInbox userId={me.id} onNavigate={openNotification} activeThread={tab === "Messages" ? thread : tab === "Projects" && openedTask ? "task:" + openedTask : tab === "Projects" && chatPopupProject ? "project:" + chatPopupProject : ""} />
         </div>
       </header>
       {busy && !publishing && <WorkspaceLoader overlay />}
@@ -599,24 +601,8 @@ export default function Workspace() {
             </>}
           </>} /></Panel>
         </>}
-        {tab === "Rating" && <>
-          {!access.accounts && <Panel title="Anonymous monthly feedback">
-            {more?.tab !== tab ? <p>Loading feedback…</p> : more.value.submitted ? <p>Your feedback for this month was submitted.</p> :
-              <Form action="rateWorkplace" submit={submit} label="Submit anonymous rating" className={styles.settingsForm}>
-                <div className={styles.settingsGrid}>{ratingFields.map(([name, label]) => <Field key={name} name={name} label={label} options={["1", "2", "3", "4", "5"]} />)}</div>
-                <p>1 is poor and 5 is excellent. Please leave names and identifying details out of written feedback.</p>
-                <label>What can be improved? (optional)<textarea name="comment" maxLength={1000} rows={4} /></label>
-              </Form>}
-          </Panel>}
-          {access.accounts && <Panel title="Workplace feedback summary">
-            <p>Results appear after at least three employees submit feedback for a month. Individual scores and employee identities are omitted.</p>
-            <Rows items={more?.tab === tab ? more.value.summary : []} empty={more?.tab === tab ? "No month has enough responses yet." : "Loading feedback…"} render={(item) => <>
-              <div className={styles.row}><strong>{item._id}</strong><span>{item.count} responses</span></div>
-              <dl className={styles.profileDetails}>{ratingFields.map(([name, label]) => <div key={name}><dt>{label}</dt><dd>{item[name].toFixed(1)} / 5</dd></div>)}</dl>
-              {more.value.comments.filter((entry) => entry.month === item._id).map((entry, index) => <p key={index} className={styles.message}>{entry.comment}</p>)}
-            </>} />
-          </Panel>}
-        </>}
+        {tab === "Meals" && <Meals today={data.today} admin={access.accounts} submit={submit} busy={busy} />}
+        {tab === "Rating" && <Ratings data={more?.tab === tab ? more.value : null} admin={access.accounts} submit={submit} busy={busy} openMeals={() => setTab("Meals")} refresh={() => refreshMore("Rating").catch(() => {})} />}
         {tab === "Projects" && <section className={styles.projectWorkspace} aria-label="Project management">
           <header className={styles.projectTop}>
             <div className={styles.projectSelector}>
@@ -938,7 +924,7 @@ export default function Workspace() {
             setMuteMessages(!event.target.checked);
             localStorage.setItem("decor-message-badge", event.target.checked ? "on" : "muted");
           }} />Show unread count beside Messages</label>
-          <p>This preference applies to this browser.</p>
+          <p>This preference applies to this browser. Open the notification bell to enable and test desktop alerts or the notification sound.</p>
         </Panel>}
         {tab === "Settings" && <><Panel title="Attendance policy">
           <Form key={JSON.stringify(settings)} className={styles.settingsForm} action="attendancePolicy" submit={submit} label="Save attendance policy" keepValues>

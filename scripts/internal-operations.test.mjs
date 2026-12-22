@@ -254,3 +254,40 @@ test("unread conversation query counts only incoming messages in permitted rooms
   assert.deepEqual(captured[0].$match, { sender: { $ne: "me" }, $or: scope });
   assert.equal(result[0].count, 3);
 });
+
+test("meal weeks start on Sunday, contain five workdays and handle month boundaries", async () => {
+  const { menuDays, weekStart, isMealDay, shiftDay } = await import("../app/operations/feedback.mjs");
+  assert.equal(weekStart("2027-01-01"), "2026-12-27");
+  assert.deepEqual(menuDays("2027-01-01").map((day) => day.day), ["2026-12-27","2026-12-28","2026-12-29","2026-12-30","2026-12-31"]);
+  assert.equal(isMealDay("2027-01-01"), false);
+  assert.equal(isMealDay("2027-01-03"), true);
+  assert.equal(shiftDay("2026-12-27", 7), "2027-01-03");
+});
+test("meal ratings reset daily, workplace categories reset monthly and legacy culture cannot repeat", async () => {
+  const { feedbackPeriod, feedbackSubmitted, validScore } = await import("../app/operations/feedback.mjs");
+  const profile = { lastRatingMonth: "2026-12", feedbackPeriods: { meal: "2026-12-22", collaboration: "2026-12" } };
+  assert.equal(feedbackSubmitted(profile, "culture", "2026-12-23"), true);
+  assert.equal(feedbackSubmitted(profile, "collaboration", "2026-12-23"), true);
+  assert.equal(feedbackSubmitted(profile, "meal", "2026-12-22"), true);
+  assert.equal(feedbackSubmitted(profile, "meal", "2026-12-23"), false);
+  assert.equal(feedbackSubmitted(profile, "collaboration", "2027-01-03"), false);
+  assert.equal(feedbackPeriod("meal", "2026-12-23"), "2026-12-23");
+  for (const value of [0, 6, 1.5, NaN]) assert.equal(validScore(value), false);
+  assert.equal(validScore(5), true);
+});
+test("mentions require a selected authorized teammate and actual mention text; all stays in the room", async () => {
+  const { mentionRecipients, mentionAll, mentionedName } = await import("../app/operations/feedback.mjs");
+  const candidates = [{ _id: "a", name: "Asha Karim" }, { _id: "b", name: "B. Rahman" }];
+  assert.deepEqual(mentionRecipients("Hi @Asha Karim!", ["a","outsider"], candidates, "project").recipients, [{ id: "a", name: "Asha Karim" }]);
+  assert.equal(mentionRecipients("Hi @Asha Karim!", ["b"], candidates, "project").recipients.length, 0);
+  assert.equal(mentionRecipients("@all please check", [], candidates, "project").recipients.length, 2);
+  assert.equal(mentionRecipients("@all please check", [], candidates, "direct").recipients.length, 0);
+  assert.equal(mentionAll("email@example.com @alligator"), false);
+  assert.equal(mentionedName("Hi @B. Rahman,", "B. Rahman"), true);
+  assert.equal(mentionedName("Hi @B. Rahmanian", "B. Rahman"), false);
+});
+test("Strategist is an employee designation without privileged RBAC access", async () => {
+  const { designations } = await import("../app/operations/employee.mjs");
+  assert.ok(designations.includes("Strategist"));
+  assert.equal(permissions("employee").accounts, false);
+});

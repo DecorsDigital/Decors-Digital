@@ -17,10 +17,11 @@ async function load(path, signal) {
   return body;
 }
 
-function useLiveFeed(path, interval, onRead) {
+function useLiveFeed(path, interval, onRead, background = false) {
   const [feed, setFeed] = useState({ path: "", rows: [], error: "" });
   const ref = useRef(null);
   const refresh = useCallback(async () => {
+    if (onRead && !document.hasFocus()) return;
     ref.current?.abort();
     const controller = new AbortController();
     ref.current = controller;
@@ -31,14 +32,14 @@ function useLiveFeed(path, interval, onRead) {
       if (!controller.signal.aborted) setFeed((old) => ({ path, rows: old.path === path ? old.rows : [], error: error.message }));
     }
   }, [path, onRead]);
-  useLiveRefresh(refresh, interval);
+  useLiveRefresh(refresh, interval, true, background);
   useEffect(() => () => ref.current?.abort(), [path]);
   return { rows: feed.path === path ? feed.rows : [], error: feed.path === path ? feed.error : "",
     loading: feed.path !== path, refresh };
 }
 
-export function WorkspaceInbox({ onNavigate, activeThread }) {
-  const { rows, error, loading, refresh } = useLiveFeed("?inbox=1", 5000);
+export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
+  const { rows, error, loading, refresh } = useLiveFeed("?inbox=1", 5000, undefined, true);
   const [open, setOpen] = useState(false);
   const [important, setImportant] = useState(false);
   const [writeError, setWriteError] = useState("");
@@ -75,19 +76,67 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
   const playSound = useCallback(async () => {
     const context = audio.current;
     if (!context || context.state !== "running") return;
-    const tone = context.createOscillator();
-    const gain = context.createGain();
-    const now = context.currentTime;
-    tone.type = "sine";
-    tone.frequency.setValueAtTime(660, now);
-    tone.frequency.setValueAtTime(880, now + 0.12);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.09, now + 0.035);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
-    tone.connect(gain).connect(context.destination);
-    tone.start(now);
-    tone.stop(now + 0.34);
-    tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+    // A distinctive three-note chime, with a brief harmonic layer.
+    [523.25, 783.99, 1046.5].forEach((frequency, index) => {
+      const when = context.currentTime + index * 0.145;
+      const gain = context.createGain();
+      gain.gain.setValueAtTime(0.001, when);
+      gain.gain.exponentialRampToValueAtTime(0.24, when + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + 0.25);
+      gain.connect(context.destination);
+      const tone = context.createOscillator();
+      tone.type = "triangle";
+      tone.frequency.value = frequency;
+      tone.connect(gain);
+      tone.start(when);
+      tone.stop(when + 0.26);
+      tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+    });
+  }, []);
+  const [desktop, setDesktop] = useState("unsupported");
+  const registration = useRef(null);
+  const desktopEnabled = useRef(false);
+  const announceDesktop = useCallback(async (item, test = false) => {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    // Native notifications intentionally contain no message body, salary information,
+    // or other confidential details that might appear on a lock screen.
+    const title = test ? "Decor's OS notifications" : "Decor's OS";
+    const body = test ? "Desktop notifications are working." : item.tab === "Messages" ? (item.important ? "You have a new mention." : "You have a new message.") : "You have a new workspace notification.";
+    const options = { body, icon: "/assets/images/logos/decors-os.webp", tag: test ? "decors-notification-test" : "decors:" + item.id, data: { id: item.id } };
+    try {
+      if ("serviceWorker" in navigator) {
+        if (!registration.current) registration.current = navigator.serviceWorker.register("/decors-notifications.js", { scope: "/admin/" });
+        const reg = await registration.current;
+        const ready = reg.active ? reg : await navigator.serviceWorker.ready;
+        await ready.showNotification(title, options);
+        return;
+      }
+    } catch { registration.current = null; }
+    const notice = new Notification(title, options);
+    notice.onclick = () => { window.focus(); notice.close(); window.dispatchEvent(new CustomEvent("decors-notification-click", { detail: item.id })); };
+  }, []);
+  async function toggleDesktop() {
+    setWriteError("");
+    if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
+    if (desktopEnabled.current) {
+      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; setDesktop("off"); return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") { setDesktop(permission === "denied" ? "blocked" : "off"); return; }
+    localStorage.setItem("decors-desktop-notifications", "on");
+    desktopEnabled.current = true; setDesktop("on");
+    await announceDesktop({ id: "test" }, true);
+  }
+  useEffect(() => {
+    const update = () => {
+      if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
+      desktopEnabled.current = Notification.permission === "granted" && localStorage.getItem("decors-desktop-notifications") === "on";
+      setDesktop(Notification.permission === "denied" ? "blocked" : desktopEnabled.current ? "on" : "off");
+    };
+    update();
+    window.addEventListener("focus", update);
+    window.addEventListener("storage", update);
+    return () => { window.removeEventListener("focus", update); window.removeEventListener("storage", update); };
   }, []);
   useEffect(() => {
     setSound(localStorage.getItem("decors-inbox-sound") === "on");
@@ -116,14 +165,29 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
     // observed IDs so polling or mark-as-read never replay the sound.
     const incoming = previous ? rows.filter((item) => !item.read && !previous.has(item.id)) : [];
     notified.current = new Set([...(previous || []), ...ids].slice(-500));
-    const freshMessages = incoming.filter((item) => item.tab === "Messages" && item.subject !== activeThread);
+    const foreground = document.visibilityState === "visible" && document.hasFocus();
+    const relevant = incoming.filter((item) => !foreground || item.tab !== "Messages" || item.subject !== activeThread);
+    const freshMessages = relevant.filter((item) => item.tab === "Messages");
     if (freshMessages.length) {
       const now = Date.now();
       setPopups((old) => [...freshMessages.map((item) => ({ ...item, expires: now + 10000 })), ...old].slice(0, 3));
     }
     if (incoming.some((item) => item.tab !== "Messages")) notifyWorkspaceChanged();
-    if (sound && incoming.some((item) => item.tab !== "Messages" || item.subject !== activeThread)) void playSound().catch(() => {});
-  }, [rows, loading, error, sound, playSound, activeThread]);
+    if (sound && relevant.length) void playSound().catch(() => {});
+    if (!foreground && desktopEnabled.current && relevant.length) {
+      // Deduplicate native banners on multiple open workspace tabs.
+      const key = "decors-native-notified:" + userId;
+      const deliver = async () => {
+        let seen = [];
+        try { seen = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
+        const unseen = relevant.filter((item) => !seen.includes(item.id));
+        localStorage.setItem(key, JSON.stringify([...seen, ...unseen.map((item) => item.id)].slice(-250)));
+        for (const item of unseen.slice(0, 5)) await announceDesktop(item).catch(() => {});
+      };
+      if (navigator.locks) void navigator.locks.request(key, deliver).catch(() => {});
+      else void deliver().catch(() => {});
+    }
+  }, [rows, loading, error, sound, playSound, activeThread, announceDesktop, userId]);
 
   useEffect(() => {
     if (!popups.length) return;
@@ -162,6 +226,25 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
     onNavigate(item);
   }
 
+  const openNotificationRef = useRef(null);
+  openNotificationRef.current = (id) => {
+    const item = rows.find((entry) => entry.id === id);
+    if (item) openItem(item);
+    else if (id !== "test") { setOpen(true); void refresh(); }
+  };
+  useEffect(() => {
+    const workerClick = (event) => { if (event.data?.type === "decors-notification-click") openNotificationRef.current(event.data.id); };
+    const nativeClick = (event) => openNotificationRef.current(event.detail);
+    navigator.serviceWorker?.addEventListener("message", workerClick);
+    window.addEventListener("decors-notification-click", nativeClick);
+    return () => { navigator.serviceWorker?.removeEventListener("message", workerClick); window.removeEventListener("decors-notification-click", nativeClick); };
+  }, []);
+  useEffect(() => {
+    if (loading) return;
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get("notification");
+    if (id) { url.searchParams.delete("notification"); window.history.replaceState(null, "", url); openNotificationRef.current(id); }
+  }, [loading]);
   return <>
     <div ref={root} className={styles.inbox}>
       <button ref={button} type="button" className={styles.inboxTrigger} aria-expanded={open}
@@ -175,6 +258,11 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
         <div className={styles.inboxHeading}><h2>Notifications</h2><button type="button" aria-pressed={sound} onClick={() => void toggleSound().catch(() => setWriteError("Sound could not be enabled."))}>{sound ? "Sound on" : "Sound off"}</button>
           {sound && <button type="button" onClick={() => void unlockAudio().then(playSound).catch(() => setWriteError("Sound could not be played."))}>Test</button>}
           <button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
+        <div className={styles.desktopControls}>
+          <div><Icon name="Desktop" /><span><strong>Desktop alerts</strong><small>{desktop === "blocked" ? "Blocked in browser settings" : desktop === "unsupported" ? "Unavailable in this browser" : desktop === "on" ? "Enabled for this browser" : "Get alerts outside the workspace"}</small></span></div>
+          <button type="button" disabled={desktop === "blocked" || desktop === "unsupported"} aria-pressed={desktop === "on"} onClick={() => void toggleDesktop().catch(() => setWriteError("Desktop alert could not be enabled."))}>{desktop === "on" ? "Turn off" : "Enable"}</button>
+          {desktop === "on" && <button type="button" onClick={() => void announceDesktop({ id: "test" }, true).catch(() => setWriteError("Could not display the desktop alert."))}>Test alert</button>}
+        </div>
         <div className={styles.segment}>
           <button aria-pressed={!important} onClick={() => setImportant(false)}>All activity</button>
           <button aria-pressed={important} onClick={() => setImportant(true)}>Important</button>
@@ -204,11 +292,65 @@ export function WorkspaceInbox({ onNavigate, activeThread }) {
   </>;
 }
 
+function renderMentionText(message) {
+  const names = [...new Set([...(message.mentions?.all ? ["all"] : []), ...(message.mentions?.recipients || []).map((person) => person.name)])].sort((a, b) => b.length - a.length);
+  if (!names.length) return message.body;
+  const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp("(^|\\s)(@(?:" + escaped.join("|") + "))(?=$|\\s|[.,!?;:])", "gi");
+  const parts = [];
+  let last = 0;
+  for (const match of message.body.matchAll(pattern)) {
+    const start = match.index + match[1].length;
+    parts.push(message.body.slice(last, start), <mark key={start} className={styles.mentionText}>{match[2]}</mark>);
+    last = start + match[2].length;
+  }
+  parts.push(message.body.slice(last));
+  return parts;
+}
+
 export function Conversation({ channel, room, title, me, submit, busy, compact = false, popup = false, onRead }) {
   const path = "?" + new URLSearchParams({ channel, room });
   const { rows, error, loading, refresh } = useLiveFeed(path, 4000, onRead);
   const [body, setBody] = useState("");
   const [file, setFile] = useState(null);
+  const [candidates, setCandidates] = useState([]);
+  const [mentionIds, setMentionIds] = useState([]);
+  const [mentionQuery, setMentionQuery] = useState(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const composerInput = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    load("?" + new URLSearchParams({ mentionCandidates: "1", channel, room }), controller.signal)
+      .then((people) => { if (!controller.signal.aborted && Array.isArray(people)) setCandidates(people); }).catch(() => {});
+    return () => controller.abort();
+  }, [channel, room]);
+  const options = mentionQuery ? [
+    ...(channel === "direct" ? [] : [{ _id: "all", name: "all", description: "Mention everyone in this conversation" }]),
+    ...candidates,
+  ].filter((person) => person.name.toLowerCase().includes(mentionQuery.query.toLowerCase())).slice(0, 8) : [];
+  function updateMention(value, caret) {
+    const match = value.slice(0, caret).match(/(?:^|\s)@([^@\n]{0,65})$/);
+    setMentionQuery(match ? { start: caret - match[1].length - 1, end: caret, query: match[1] } : null);
+    setMentionIndex(0);
+  }
+  function selectMention(person) {
+    if (!mentionQuery) return;
+    const inserted = "@" + person.name + " ";
+    const next = body.slice(0, mentionQuery.start) + inserted + body.slice(mentionQuery.end);
+    const caret = mentionQuery.start + inserted.length;
+    setBody(next); setMentionQuery(null);
+    if (person._id !== "all") setMentionIds((old) => [...new Set([...old, person._id])]);
+    requestAnimationFrame(() => { composerInput.current?.focus(); composerInput.current?.setSelectionRange(caret, caret); });
+  }
+  function beginMention() {
+    const caret = composerInput.current?.selectionStart ?? body.length;
+    const insertion = caret > 0 && !/\s/.test(body[caret - 1]) ? " @" : "@";
+    const next = body.slice(0, caret) + insertion + body.slice(caret);
+    const pos = caret + insertion.length;
+    setBody(next); updateMention(next, pos);
+    requestAnimationFrame(() => { composerInput.current?.focus(); composerInput.current?.setSelectionRange(pos, pos); });
+  }
+
   const history = useRef(null);
   const fileInput = useRef(null);
   const follow = useRef(true);
@@ -233,10 +375,10 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
       }
       attachment = { name: file.name.replace(/[^a-zA-Z0-9 ._()-]/g, "_"), data: btoa(binary) };
     }
-    const sent = await submit({ action: "message", body, ...(attachment ? { attachment } : {}),
+    const sent = await submit({ action: "message", body, mentionIds, ...(attachment ? { attachment } : {}),
       ...(channel === "direct" ? { recipient: room } : { channel, room }) });
     if (sent) {
-      setBody("");
+      setBody(""); setMentionIds([]); setMentionQuery(null);
       setFile(null);
       if (fileInput.current) fileInput.current.value = "";
       follow.current = true;
@@ -257,7 +399,7 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
         <span className={styles.avatar} aria-hidden="true">{message.senderName?.slice(0, 1).toUpperCase() || "?"}</span>
         <div><div className={styles.chatMeta}><strong>{message.sender === me.id ? "You" : message.senderName}</strong>
           <time dateTime={message.createdAt}>{timestamp.format(new Date(message.createdAt))}</time></div>
-          {message.body && <p>{message.body}</p>}
+          {message.body && <p>{renderMentionText(message)}</p>}
           {message.attachment && <div className={styles.attachmentCard}>
             <button type="button" className={styles.attachmentPreview} title={"Preview " + message.attachment.name} onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name, preview: true })}>
               <Icon name="Attachment" /><span>{message.attachment.name}<small>Preview file</small></span><Icon name="Preview" />
@@ -269,20 +411,28 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
       </article>)}
     </div>
     <form className={styles.composer} onSubmit={send}>
-      <textarea aria-label={compact ? "Write a task comment" : "Write a message"} placeholder={compact ? "Write a comment…" : "Write a message…"}
-        rows={2} maxLength={4000} value={body} onChange={(event) => setBody(event.target.value)}
+      <div className={styles.mentionComposer}>
+      {options.length > 0 && <div className={styles.mentionPicker} role="listbox" aria-label="Mention teammates">{options.map((person, index) => <button key={person._id} type="button" role="option" aria-selected={index === mentionIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => selectMention(person)}><span className={styles.avatar}>{person._id === "all" ? <Icon name="People" /> : person.name.slice(0, 1).toUpperCase()}</span><span><strong>{person._id === "all" ? "@all" : person.name}</strong>{person.description && <small>{person.description}</small>}</span></button>)}</div>}
+      <textarea ref={composerInput} aria-label={compact ? "Write a task comment" : "Write a message"} placeholder={compact ? "Write a comment…" : "Write a message…"}
+        rows={2} maxLength={4000} value={body} onChange={(event) => { setBody(event.target.value); updateMention(event.target.value, event.target.selectionStart); }} onBlur={() => setMentionQuery(null)}
         onKeyDown={(event) => {
+          if (options.length) {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setMentionIndex((index) => (index + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length); return; }
+            if (event.key === "Escape") { event.preventDefault(); setMentionQuery(null); return; }
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); selectMention(options[mentionIndex] || options[0]); return; }
+          }
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
           event.preventDefault();
           if (!event.repeat && !busy && !sending.current && (body.trim() || file)) event.currentTarget.form?.requestSubmit();
-        }} />
+        }} /></div>
       <div className={styles.composerFooter}>
         <input ref={fileInput} type="file" hidden tabIndex={-1} accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" onChange={(event) => setFile(event.target.files[0] || null)} />
+        <button type="button" onClick={beginMention} title="Mention a teammate" aria-label="Mention a teammate"><Icon name="Mention" /></button>
         <button type="button" onClick={() => fileInput.current.click()} title="Attach file, up to 1 MB" aria-label="Attach file"><Icon name="Attachment" /></button>
         {file && <button type="button" className={styles.fileChip} title="Remove attachment" onClick={() => { setFile(null); fileInput.current.value = ""; }}>{file.name} ×</button>}
         <button className={styles.primary} type="submit" disabled={busy || (!body.trim() && !file)}>{compact ? "Comment" : "Send"} <Icon name="Arrow" /></button>
       </div>
-      <small className={styles.composerHint}>Enter to send · Shift+Enter for a new line</small>
+      <small className={styles.composerHint}>Enter to send · Shift+Enter for a new line · @ to mention</small>
     </form>
   </section>;
 }

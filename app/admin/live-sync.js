@@ -10,14 +10,14 @@ export function notifyWorkspaceChanged() {
 // A short, visibility-aware refresh loop also works with Hostinger's Node proxy.
 // Skip overlapping requests, refresh immediately on focus and local mutations,
 // and retain the last successful view during transient connection problems.
-export function useLiveRefresh(refresh, interval = 5000, enabled = true) {
+export function useLiveRefresh(refresh, interval = 5000, enabled = true, background = false) {
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     let running = false;
     let queued = false;
     async function tick(force = false) {
-      if (!active || document.visibilityState === "hidden") return;
+      if (!active || (!background && document.visibilityState === "hidden")) return;
       if (running) { queued ||= force; return; }
       running = true;
       try { await refresh(); } catch { /* next tick retries */ }
@@ -39,5 +39,5 @@ export function useLiveRefresh(refresh, interval = 5000, enabled = true) {
       window.removeEventListener("focus", refreshNow);
       window.removeEventListener(LIVE_REFRESH, refreshNow);
     };
-  }, [refresh, interval, enabled]);
+  }, [refresh, interval, enabled, background]);
 }
