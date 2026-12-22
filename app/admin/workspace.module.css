@@ -894,3 +894,22 @@
 .desktopControls strong, .desktopControls small { display: block; }
 .desktopControls small { font-size: 11px; color: var(--muted); }
 .shell .desktopControls button { font-size: 11px; min-height: 30px; padding: 5px 8px; }
+
+/* Inline manual attendance correction review. */
+.correctionDetails { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.correctionDetails summary { display: flex; align-items: center; gap: 8px; padding: 11px 13px; font-weight: 650; list-style: none; }
+.correctionDetails summary::-webkit-details-marker { display: none; }
+.correctionDetails summary svg:last-child { margin-inline-start: auto; width: 14px; transition: transform .17s ease; }
+.correctionDetails[open] summary svg:last-child { transform: rotate(90deg); }
+.correctionForm { display: grid; gap: 13px; padding: 13px; border-top: 1px solid var(--line); }
+.correctionRecord { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); }
+.correctionRecord strong { color: var(--ink); }
+.correctionRecord button { margin-inline-start: auto; min-height: 30px; padding: 4px 9px; font-size: 12px; }
+.correctionTimes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; align-items: end; }
+.correctionTimes input { min-width: 0; width: 100%; }
+.correctionTimes small { font-size: 11px; font-weight: 400; }
+.correctionActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.correctionResult { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; color: var(--muted); font-size: 12px; }
+.correctionPill { display: inline-flex; align-items: center; gap: 5px; color: #218b70; font-weight: 650; }
+.correctionPill svg { width: 15px; height: 15px; }
+@media(max-width: 640px) { .correctionTimes { grid-template-columns: 1fr; } .correctionActions button { width: 100%; } }

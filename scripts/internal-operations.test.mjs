@@ -291,3 +291,72 @@ test("Strategist is an employee designation without privileged RBAC access", asy
   assert.ok(designations.includes("Strategist"));
   assert.equal(permissions("employee").accounts, false);
 });
+
+import { attendanceRevision, correctionDay, correctionRequestFilter, eligibleAttendanceDay, manualAttendanceTimes, saveCorrection } from "../app/operations/attendance-correction.mjs";
+
+test("manual requests lock the requested date and are limited to the existing correction window", () => {
+  const today = "2026-12-22";
+  assert.equal(eligibleAttendanceDay("2026-12-15", today), true);
+  assert.equal(eligibleAttendanceDay("2026-12-14", today), false);
+  assert.equal(eligibleAttendanceDay("2026-12-23", today), false);
+  assert.equal(eligibleAttendanceDay("2026-02-30", "2026-03-01"), false);
+  assert.equal(correctionDay({}, "2026-12-21", today), "2026-12-21");
+  assert.equal(correctionDay({ start: "2026-12-21" }, "2026-12-21", today), "2026-12-21");
+  assert.throws(() => correctionDay({ start: "2026-12-21" }, "2026-12-20", today), /date requested/);
+});
+
+test("manual times use Dhaka time and reject reversed, malformed and future attendance", () => {
+  const now = new Date("2026-12-22T08:00:00Z");
+  const times = manualAttendanceTimes("2026-12-22", "09:00", "14:00", now);
+  assert.equal(times.checkIn.toISOString(), "2026-12-22T03:00:00.000Z");
+  assert.equal(times.checkOut.toISOString(), "2026-12-22T08:00:00.000Z");
+  assert.equal(manualAttendanceTimes("2026-12-22", "09:00:01", "", now).checkOut, null);
+  assert.throws(() => manualAttendanceTimes("2026-12-22", "10:00", "09:00", now), /at or after/);
+  assert.throws(() => manualAttendanceTimes("2026-12-22", "09:00", "14:01", now), /future/);
+  assert.throws(() => manualAttendanceTimes("2026-12-22", "24:00", "", now), /valid Dhaka time/);
+});
+
+test("manual approval creates only the requesting employee's record and links both writes to the same transaction", async () => {
+  const item = { _id: "req-1", user: "emp-1", start: "2026-12-21" };
+  const now = new Date("2026-12-22T08:00:00Z");
+  const times = manualAttendanceTimes(item.start, "09:00", "17:00", now);
+  const session = {};
+  let record, reviewed;
+  const ops = {
+    attendance: {
+      async findOne(filter, options) { assert.deepEqual(filter, { _id: "2026-12-21:emp-1", user: "emp-1", day: item.start }); assert.equal(options.session, session); return null; },
+      async insertOne(value, options) { record = value; assert.equal(options.session, session); },
+    },
+    requests: { async updateOne(filter, changes, options) { assert.deepEqual(filter, correctionRequestFilter(item._id, "admin")); reviewed = changes.$set; assert.equal(options.session, session); return { modifiedCount: 1 }; } },
+  };
+  await saveCorrection({ ops, item, reviewer: "admin", day: item.start, version: "", times, status: "Present", decision: "Verified", now, session });
+  assert.equal(record.user, item.user);
+  assert.equal(record.source, "manual");
+  assert.equal(record.correctionRequestId, item._id);
+  assert.equal(reviewed.status, "Approved");
+  assert.equal(reviewed.manualAttendance.checkIn, times.checkIn);
+  assert.equal(reviewed.manualAttendance.checkOut, times.checkOut);
+  assert.equal(reviewed.manualAttendance.previous, null);
+  assert.deepEqual(correctionRequestFilter(item._id, "admin"), { _id: item._id, type: "Attendance correction", status: "Pending", user: { $ne: "admin" } });
+});
+
+test("existing attendance needs its current revision and preserves a recorded check-out", async () => {
+  const item = { _id: "req-2", user: "emp-2", start: "2026-12-21" };
+  const now = new Date("2026-12-22T08:00:00Z");
+  const current = { ...manualAttendanceTimes(item.start, "10:00", "17:00", now), createdAt: now, status: "Late" };
+  const times = manualAttendanceTimes(item.start, "09:00", "17:00", now);
+  let written = 0, review;
+  const ops = {
+    attendance: { async findOne() { return current; }, async updateOne(filter, change) { written++; assert.equal(filter.user, item.user); assert.equal(change.$set.source, "manual"); return { matchedCount: 1 }; } },
+    requests: { async updateOne(filter, changes) { review = changes.$set; return { modifiedCount: 1 }; } },
+  };
+  const args = { ops, item, reviewer: "admin", day: item.start, times, status: "Present", decision: "", now, session: {} };
+  await assert.rejects(saveCorrection({ ...args, version: "" }), /changed since/);
+  await assert.rejects(saveCorrection({ ...args, version: attendanceRevision(current), times: { ...times, checkOut: null } }), /cannot be removed/);
+  assert.equal(written, 0);
+  await saveCorrection({ ...args, version: attendanceRevision(current) });
+  assert.equal(written, 1);
+  assert.equal(review.manualAttendance.previous.checkIn, current.checkIn);
+  assert.equal(review.manualAttendance.previous.checkOut, current.checkOut);
+  assert.equal(review.manualAttendance.previous.status, "Late");
+});

@@ -1,3 +1,4 @@
+import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
 import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients } from "../../../operations/feedback.mjs";
 import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
 import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
@@ -275,9 +276,9 @@ async function mutate(request, actor) {
   const today = dhakaDate(now);
   const record = { createdAt: now, createdBy: id };
   const key = () => field(input.id);
-  const activeUser = async (user) => {
+  const activeUser = async (user, session) => {
     const found = await users.findOne({ _id: field(user), workspaceAccount: true, isActive: true },
-      { projection: { name: 1, email: 1, emailVerifiedAt: 1, designation: 1, joined: 1, employeeId: 1 } });
+      { session, projection: { name: 1, email: 1, emailVerifiedAt: 1, designation: 1, joined: 1, employeeId: 1 } });
     check(found, "Choose an active employee.", 400);
     return found;
   };
@@ -305,11 +306,9 @@ async function mutate(request, actor) {
     check(canClock(policy, requestIp(request)), "Connect to the office network to check in or out. Turn off mobile data or VPN if needed.");
   }
 
-  async function attendanceStatus(user, day, checkIn) {
-    const [wfh, policy] = await Promise.all([
-      ops.requests.findOne({ user, type: "WFH", status: "Approved", start: { $lte: day }, end: { $gte: day } }),
-      ops.settings.findOne({ _id: "attendance" }),
-    ]);
+  async function attendanceStatus(user, day, checkIn, session) {
+    const wfh = await ops.requests.findOne({ user, type: "WFH", status: "Approved", start: { $lte: day }, end: { $gte: day } }, { session });
+    const policy = await ops.settings.findOne({ _id: "attendance" }, { session });
     const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit" }).format(checkIn);
     const minutesOfDay = (value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
     return wfh ? "WFH" : policy && minutesOfDay(time) > minutesOfDay(policy.start) + policy.grace ? "Late" : "Present";
@@ -599,16 +598,9 @@ async function mutate(request, actor) {
         check(result.deletedCount, "This attendance record changed. Refresh the page and try again.", 409);
         break;
       }
-      const parseTime = (value) => {
-        check(typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value), "Enter a valid Dhaka time.", 400);
-        return new Date(day + "T" + value + "+06:00");
-      };
-      const checkIn = parseTime(input.checkIn);
-      const checkOut = input.checkOut ? parseTime(input.checkOut) : null;
-      check(!checkOut || checkOut >= checkIn, "Check-out must be at or after check-in.", 400);
-      check(checkIn <= now && (!checkOut || checkOut <= now), "Attendance times cannot be in the future.", 400);
+      const { checkIn, checkOut } = manualAttendanceTimes(day, input.checkIn, input.checkOut, now);
       const status = await attendanceStatus(user, day, checkIn);
-      const changes = { checkIn, checkOut, status };
+      const changes = { checkIn, checkOut, status, source: "manual" };
       if (input.action === "addAttendance") await ops.attendance.insertOne({ _id: filter._id, user, day, ...changes, ...record });
       else await update(ops.attendance, filter, changes);
       break;
@@ -635,7 +627,12 @@ async function mutate(request, actor) {
     case "request": {
       check(requestTypes.includes(input.type), "Choose a request type.", 400);
       let dates = {};
-      if (datedRequestTypes.includes(input.type)) {
+      if (input.type === "Attendance correction") {
+        const start = correctionDay({}, date(input.start), today);
+        const pending = await ops.requests.findOne({ user: id, type: input.type, status: "Pending", start });
+        check(!pending, "A pending attendance correction already exists for this date.", 409);
+        dates = { start, end: start };
+      } else if (datedRequestTypes.includes(input.type)) {
         const start = date(input.start);
         const end = input.end ? date(input.end) : start;
         check(end >= start, "End date must be on or after the start date.", 400);
@@ -647,6 +644,25 @@ async function mutate(request, actor) {
       await ops.requests.insertOne({ _id: randomUUID(), user: id, type: input.type, ...dates, detail: field(input.detail, 2000), status: "Pending", ...record });
       break;
     }
+    case "approveAttendanceCorrection": {
+      check(access.accounts, "Only an administrator can manually correct attendance.");
+      const requestId = key();
+      check(input.detail == null || (typeof input.detail === "string" && input.detail.length <= 1000), "Keep the review comment within 1,000 characters.", 400);
+      const decision = input.detail?.trim() || "";
+      const session = actor.client.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const item = await ops.requests.findOne(correctionRequestFilter(requestId, id), { session });
+          check(item, "The attendance correction request is no longer available.", 409);
+          await activeUser(item.user, session);
+          const day = correctionDay(item, date(input.day), today);
+          const times = manualAttendanceTimes(day, input.checkIn, input.checkOut, now);
+          const status = await attendanceStatus(item.user, day, times.checkIn, session);
+          await saveCorrection({ ops, item, reviewer: id, day, version: input.version, times, status, decision, now, session });
+        });
+      } finally { await session.endSession(); }
+      break;
+    }
     case "decideRequest": {
       check(access.people);
       check(["Approved", "Rejected"].includes(input.status), "Choose a decision.", 400);
@@ -656,6 +672,9 @@ async function mutate(request, actor) {
       const decision = input.detail?.trim() || "";
       const item = await ops.requests.findOne(filter);
       check(item, "The request is no longer available for review.", 409);
+      if (item.type === "Attendance correction" && input.status === "Approved") {
+        throw new RequestError("Approve attendance corrections by saving a manual check-in and check-out entry.", 400);
+      }
       if (item.type !== "Leave" || input.status !== "Approved") {
         await update(ops.requests, filter, { status: input.status, decision });
         break;
@@ -724,7 +743,7 @@ async function mutate(request, actor) {
           const members = memberList ?? old?.members ?? [];
           const manager = input.manager || old?.manager || id;
           const managerProfile = manager === id ? actor.profile : manager !== old?.manager ? await activeUser(manager) : null;
-          await Promise.all(members.filter((member) => !(member === id && access.accounts) && !old?.members?.includes(member)).map(activeUser));
+          await Promise.all(members.filter((member) => !(member === id && access.accounts) && !old?.members?.includes(member)).map((member) => activeUser(member)));
           const changes = { name: field(input.name), client: client._id, manager, managerName: managerProfile?.name || old?.managerName || "Project manager", members, ...planning(),
             description: typeof input.description === "string" ? input.description.slice(0, 2000).trim() : "",
             state: ["Planned", "Active", "On hold", "Completed"].includes(input.state) ? input.state : "Active",
@@ -1065,6 +1084,14 @@ async function handle(request, write) {
     } else if (query.has("ratings")) result = await feedbackView(actor, ops);
     else if (query.has("meals")) result = await mealView(actor, ops, query.get("meals") ? date(query.get("meals")) : dhakaDate(new Date()));
     else if (query.has("mentionCandidates")) result = await mentionCandidates(actor, ops, query.get("channel"), query.get("room") || "");
+    else if (query.has("attendanceCorrection")) {
+      check(actor.access.accounts, "Only an administrator can manually correct attendance.");
+      const item = await ops.requests.findOne(correctionRequestFilter(field(query.get("attendanceCorrection")), actor.id));
+      check(item, "The attendance correction request is no longer available.", 409);
+      const day = correctionDay(item, date(query.get("day")), dhakaDate(new Date()));
+      const entry = await ops.attendance.findOne({ _id: day + ":" + item.user, user: item.user, day }, { projection: { checkIn: 1, checkOut: 1, status: 1, createdAt: 1, updatedAt: 1 } });
+      result = { day, entry, version: attendanceRevision(entry) };
+    }
     else if (query.has("attendanceUser")) result = await attendanceHistory(actor, query.get("attendanceUser"));
     else if (query.has("inbox")) result = await workspaceInbox(actor, ops);
     else if (query.has("channel")) result = await conversationHistory(actor, ops, query);
@@ -1073,7 +1100,7 @@ async function handle(request, write) {
   } catch (error) {
     if (duplicateUsername(error)) return Response.json({ message: "That username is already taken. Choose another." }, { status: 409 });
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });
-    if (error instanceof RequestError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof RequestError || error instanceof AttendanceCorrectionError) return Response.json({ message: error.message }, { status: error.status });
     console.error("Workspace operation failed", error.name);
     return Response.json({ message: "The workspace is temporarily unavailable." }, { status: 503 });
   }

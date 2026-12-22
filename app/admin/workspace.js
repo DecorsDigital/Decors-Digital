@@ -10,6 +10,7 @@ import { WorkspaceInbox, Conversation, TaskWindow, PdfPreview } from "./workspac
 import { usernameHelp, usernamePattern } from "../operations/username.mjs";
 import { departments, designations } from "../operations/employee.mjs";
 import AttendanceMap from "./attendance-map";
+import AttendanceCorrectionReview, { AttendanceCorrectionResult } from "./attendance-correction";
 import { Meals, Ratings } from "./feedback-panels";
 import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
@@ -529,7 +530,7 @@ export default function Workspace() {
           </Panel>
           <Panel title="Attendance history"><Rows items={attendanceReady?.attendance || []} empty="No attendance recorded." render={(entry) => <>
             <div className={styles.row}>
-              <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}</p></div>
+              <div><strong>{personName(entry.user)}</strong><p>{entry.day} · {entry.status}{entry.source === "manual" && " · Manual entry"}</p></div>
               <div>{clock.format(new Date(entry.checkIn))}{entry.checkOut && " – " + clock.format(new Date(entry.checkOut))}
                 {entry.checkOut && <p>{((new Date(entry.checkOut) - new Date(entry.checkIn)) / 3600000).toFixed(2)} hours</p>}</div>
             </div>
@@ -556,6 +557,7 @@ export default function Workspace() {
             <label>Request type<select name="type" required value={requestType} onChange={(event) => setRequestType(event.target.value)}>
               <option value="">Select request type</option>{requestTypes.filter((type) => type !== "Requisition").map((type) => <option key={type}>{type}</option>)}
             </select></label>
+            {requestType === "Attendance correction" && <Field name="start" label="Attendance date" type="date" min={firstCorrectionDay} max={today} defaultValue={today} />}
             {datedRequestTypes.includes(requestType) && <>
               <Field name="start" label="Start date" type="date" defaultValue={today} />
               <Field name="end" label="End date (optional)" type="date" required={false} />
@@ -565,7 +567,9 @@ export default function Workspace() {
           <Panel title={access.people ? "Team requests" : "My requests"}><Rows items={requests.filter((item) => item.type !== "Requisition")} empty="No requests submitted." render={(item) => <>
             <div className={styles.row}><strong>{item.type} · {personName(item.user)}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
             <p>{item.start && (item.start === item.end ? item.start : item.start + " to " + item.end) + " · "}{item.detail}</p>{item.decision && <p>{item.decision}</p>}
-            {access.people && item.status === "Pending" && item.user !== me.id && <Form action="decideRequest" submit={(values) => submit({ ...values, id: item._id })} label="Save decision">
+            {item.type === "Attendance correction" && <AttendanceCorrectionResult correction={item.manualAttendance} />}
+            {access.people && item.status === "Pending" && item.user !== me.id && item.type === "Attendance correction" && <AttendanceCorrectionReview item={item} admin={access.accounts} today={today} submit={submit} busy={busy} />}
+            {access.people && item.status === "Pending" && item.user !== me.id && item.type !== "Attendance correction" && <Form action="decideRequest" submit={(values) => submit({ ...values, id: item._id })} label="Save decision">
               <Field name="status" label="Decision" options={["Approved", "Rejected"]} />
               {item.type === "Leave" && <Field name="days" label="Chargeable days if approved" type="number" min="0.5" step="0.5" required={false} />}
               <Field name="detail" label="Review comment (optional)" required={false} maxLength={1000} />
