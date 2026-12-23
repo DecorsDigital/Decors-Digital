@@ -1,10 +1,11 @@
 import nodemailer from "nodemailer";
+import { mailConfiguration } from "./mail-settings.mjs";
 
 export function sendWorkspaceMail(message) {
-  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) throw new Error("Workspace mail is not configured.");
+  const config = mailConfiguration();
+  if (!config) throw new Error("Workspace mail is not configured.");
   const transport = nodemailer.createTransport({
-    service: "gmail",
-    auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
+    ...config.transport,
     connectionTimeout: 6000,
     greetingTimeout: 6000,
     socketTimeout: 10000,
@@ -12,7 +13,7 @@ export function sendWorkspaceMail(message) {
   // Always provide a properly linked HTML alternative; retain a text version
   // for clients that do not render HTML.
   const html = message.html || (message.text ? '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6">' + linkifyMail(message.text) + '</div>' : undefined);
-  return transport.sendMail({ ...message, ...(html ? { html } : {}), from: process.env.EMAIL_FROM || process.env.EMAIL_USER });
+  return transport.sendMail({ ...message, ...(html ? { html } : {}), from: config.from });
 }
 
 export function workspaceOrigin() {

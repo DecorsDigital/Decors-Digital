@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./workspace-ui";
 import { showDesktopAlert, withDeadline } from "./desktop-alerts.mjs";
+import { prepareWorkspacePush, enableWorkspacePush, testWorkspacePush, disableWorkspacePush } from "./push-client.mjs";
 import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
 
@@ -102,6 +103,28 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
   const [desktop, setDesktop] = useState("unsupported");
   const [desktopFeedback, setDesktopFeedback] = useState("");
   const [testingDesktop, setTestingDesktop] = useState(false);
+  const [pushStatus, setPushStatus] = useState("off");
+  const pushEndpoint = useRef("");
+  const pushEnrollment = useRef(null);
+  const receivedPushIds = useRef(new Set());
+  const testPushReceived = useRef(false);
+  const pushWait = useRef(new Map());
+  const enrollPush = useCallback(async function enroll() {
+    if (pushEnrollment.current) return pushEnrollment.current;
+    setPushStatus("connecting");
+    const run = enableWorkspacePush(userId).then((value) => {
+      pushEndpoint.current = value;
+      setPushStatus("connected");
+      return value;
+    }).catch((error) => {
+      pushEndpoint.current = "";
+      setPushStatus("fallback");
+      setDesktopFeedback("Background push not connected: " + error.message + " Local alerts remain available.");
+      return "";
+    }).finally(() => { pushEnrollment.current = null; });
+    pushEnrollment.current = run;
+    return run;
+  }, [userId]);
   const registration = useRef(null);
   const desktopEnabled = useRef(false);
   const desktopPending = useRef(new Map());
@@ -137,8 +160,16 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
           try { await withDeadline(unlockAudio(), 1500, "Audio needs an interaction."); await playSound(); } catch { /* OS can still play its own alert sound. */ }
         }
       };
-      await Promise.all([announceDesktop({ id: "test" }, true), playTest()]);
-      setDesktopFeedback("Test alert submitted to your browser. If no banner appears, check system notification permissions and Focus or Do Not Disturb.");
+      testPushReceived.current = false;
+      const soundTest = playTest();
+      const subscription = pushEndpoint.current || await enrollPush();
+      if (subscription) {
+        await Promise.all([testWorkspacePush(subscription), soundTest]);
+        if (!testPushReceived.current) setDesktopFeedback("Server accepted the push test. Waiting for the desktop banner.");
+      } else {
+        await Promise.all([announceDesktop({ id: "test" }, true), soundTest]);
+        setDesktopFeedback("Local alert sent. Background push is not connected. Check browser permissions and try Enable push.");
+      }
     } catch (error) {
       setWriteError("Test alert failed: " + error.message);
       throw error;
@@ -149,14 +180,16 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     setDesktopFeedback("");
     if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
     if (desktopEnabled.current) {
-      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; desktopPending.current.clear(); setDesktop("off"); return;
+      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; desktopPending.current.clear(); pushWait.current.clear(); setDesktop("off");
+      pushEndpoint.current = ""; setPushStatus("off");
+      await disableWorkspacePush();
+      return;
     }
     const permission = await Notification.requestPermission();
     if (permission !== "granted") { setDesktop(permission === "denied" ? "blocked" : "off"); return; }
-    // Only persist the enabled state after the browser accepts a native test.
-    await testDesktopAlert();
     localStorage.setItem("decors-desktop-notifications", "on");
     desktopEnabled.current = true; setDesktop("on");
+    await testDesktopAlert();
   }
   useEffect(() => {
     const update = () => {
@@ -165,10 +198,15 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
       setDesktop(Notification.permission === "denied" ? "blocked" : desktopEnabled.current ? "on" : "off");
     };
     update();
+    prepareWorkspacePush();
+    let previousOwner;
+    try { previousOwner = localStorage.getItem("decors-push-owner"); } catch {}
+    if (desktopEnabled.current) void enrollPush();
+    else if (previousOwner && previousOwner !== userId) void disableWorkspacePush();
     window.addEventListener("focus", update);
     window.addEventListener("storage", update);
     return () => { window.removeEventListener("focus", update); window.removeEventListener("storage", update); };
-  }, []);
+  }, [enrollPush, userId]);
   useEffect(() => {
     setSound(localStorage.getItem("decors-inbox-sound") === "on");
     return () => {
@@ -208,9 +246,19 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     // Retain failed background notifications for retry on the next inbox poll.
     // Do not record an event as delivered until the browser actually accepts it.
     if (foreground || !desktopEnabled.current) {
-      desktopPending.current.clear();
+      desktopPending.current.clear(); pushWait.current.clear();
     } else {
-      for (const item of relevant) desktopPending.current.set(item.id, item);
+      for (const item of relevant) {
+        if (receivedPushIds.current.has(item.id)) continue;
+        desktopPending.current.set(item.id, item);
+        // Give server push time to arrive before a polling fallback displays a duplicate.
+        if (pushEndpoint.current) pushWait.current.set(item.id, Date.now() + 8000);
+      }
+      for (const [itemId] of desktopPending.current) {
+        if (receivedPushIds.current.has(itemId) || rows.some((item) => item.id === itemId && item.read)) {
+          desktopPending.current.delete(itemId); pushWait.current.delete(itemId);
+        }
+      }
       const pending = desktopPending.current;
       if (pending.size && !desktopDelivering.current) {
         desktopDelivering.current = true;
@@ -220,10 +268,11 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
           try { seen = JSON.parse(localStorage.getItem(key) || "[]"); if (!Array.isArray(seen)) seen = []; } catch {}
           for (const item of [...pending.values()].slice(0, 5)) {
             if (!desktopEnabled.current || (document.visibilityState === "visible" && document.hasFocus())) break;
-            if (seen.includes(item.id)) { pending.delete(item.id); continue; }
+            if (seen.includes(item.id) || receivedPushIds.current.has(item.id)) { pending.delete(item.id); pushWait.current.delete(item.id); continue; }
+            if ((pushWait.current.get(item.id) || 0) > Date.now()) continue;
             try {
               await announceDesktop(item);
-              pending.delete(item.id);
+              pending.delete(item.id); pushWait.current.delete(item.id);
               seen = [...seen, item.id].slice(-250);
               try { localStorage.setItem(key, JSON.stringify(seen)); } catch {}
               setDesktopFeedback((old) => old.startsWith("Desktop delivery failed") ? "" : old);
@@ -290,12 +339,30 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     else if (id !== "test") { setOpen(true); void refresh(); }
   };
   useEffect(() => {
-    const workerClick = (event) => { if (event.data?.type === "decors-notification-click") openNotificationRef.current(event.data.id); };
+    const workerClick = (event) => {
+      if (event.data?.type === "decors-notification-click") openNotificationRef.current(event.data.id);
+      if (event.data?.type === "decors-notification-received" && event.data.id) {
+        const notificationId = event.data.id;
+        if (event.data.test) {
+          testPushReceived.current = true;
+          setDesktopFeedback("Server push received by your browser. If the banner is hidden, check your system notification settings.");
+          return;
+        }
+        receivedPushIds.current = new Set([...receivedPushIds.current, notificationId].slice(-500));
+        desktopPending.current.delete(notificationId); pushWait.current.delete(notificationId);
+        try {
+          const key = "decors-native-notified:" + userId;
+          const old = JSON.parse(localStorage.getItem(key) || "[]");
+          localStorage.setItem(key, JSON.stringify([...new Set([...(Array.isArray(old) ? old : []), notificationId])].slice(-250)));
+        } catch {}
+        notifyWorkspaceChanged();
+      }
+    };
     const nativeClick = (event) => openNotificationRef.current(event.detail);
     navigator.serviceWorker?.addEventListener("message", workerClick);
     window.addEventListener("decors-notification-click", nativeClick);
     return () => { navigator.serviceWorker?.removeEventListener("message", workerClick); window.removeEventListener("decors-notification-click", nativeClick); };
-  }, []);
+  }, [userId]);
   useEffect(() => {
     if (loading) return;
     const url = new URL(window.location.href);
@@ -316,9 +383,10 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
           {sound && <button type="button" onClick={() => void unlockAudio().then(playSound).catch(() => setWriteError("Sound could not be played."))}>Test</button>}
           <button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
         <div className={styles.desktopControls}>
-          <div><Icon name="Desktop" /><span><strong>Desktop alerts</strong><small>{desktop === "blocked" ? "Blocked in browser settings" : desktop === "unsupported" ? "Unavailable in this browser" : desktop === "on" ? "Enabled for this browser" : "Get alerts outside the workspace"}</small></span></div>
+          <div><Icon name="Desktop" /><span><strong>Desktop alerts</strong><small>{desktop === "blocked" ? "Blocked in browser settings" : desktop === "unsupported" ? "Unavailable in this browser" : desktop === "on" ? (pushStatus === "connected" ? "Background push connected" : pushStatus === "connecting" ? "Connecting background push…" : "Local alerts only") : "Get alerts outside the workspace"}</small></span></div>
           <button type="button" disabled={testingDesktop || desktop === "blocked" || desktop === "unsupported"} aria-pressed={desktop === "on"} onClick={() => void toggleDesktop().catch((failure) => setWriteError("Desktop alert could not be enabled: " + failure.message))}>{desktop === "on" ? "Turn off" : "Enable"}</button>
-          {desktop === "on" && <button type="button" disabled={testingDesktop} onClick={() => void testDesktopAlert().catch(() => {})}>{testingDesktop ? "Testing…" : "Test alert"}</button>}
+          {desktop === "on" && pushStatus === "fallback" && <button type="button" onClick={() => void enrollPush()}>Enable push</button>}
+          {desktop === "on" && <button type="button" disabled={testingDesktop || pushStatus === "connecting"} onClick={() => void testDesktopAlert().catch(() => {})}>{testingDesktop ? "Testing…" : "Test alert"}</button>}
         </div>
         {desktopFeedback && <p role="status" className={styles.desktopFeedback}>{desktopFeedback}</p>}
         <div className={styles.segment}>

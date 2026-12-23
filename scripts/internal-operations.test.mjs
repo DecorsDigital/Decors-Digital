@@ -497,3 +497,98 @@ test("blocked browser notification permission is reported without trying deliver
   class Blocked { static permission = "denied"; }
   await assert.rejects(showDesktopAlert({ title: "Test", options: {}, NotificationClass: Blocked }), /Allow notifications/);
 });
+
+import { mailConfiguration, workspaceMailConfigured, HR_MAILBOX } from "../app/operations/mail-settings.mjs";
+import { normalizePushSubscription, pushPayload, subscriptionId, subscribeWorkspacePush, deliverWorkspacePush } from "../app/operations/web-push.mjs";
+import webpush from "web-push";
+
+test("HR SMTP configuration authenticates as the actual domain mailbox and preserves legacy until configured", () => {
+  const legacy = { EMAIL_USER: "legacy@example.com", EMAIL_PASS: "example-password" };
+  assert.equal(mailConfiguration(legacy).from, legacy.EMAIL_USER);
+  const hr = mailConfiguration({ ...legacy, HR_SMTP_PASS: "fixture-password" });
+  assert.equal(hr.from, HR_MAILBOX);
+  assert.deepEqual(hr.transport.auth, { user: HR_MAILBOX, pass: "fixture-password" });
+  assert.equal(hr.transport.host, "smtp.hostinger.com");
+  assert.equal(hr.transport.port, 465);
+  assert.equal(hr.transport.secure, true);
+  const tls = mailConfiguration({ HR_SMTP_PASS: "fixture-password", HR_SMTP_PORT: "587" });
+  assert.equal(tls.transport.requireTLS, true);
+  assert.equal(tls.transport.secure, false);
+  assert.equal(workspaceMailConfigured({}), false);
+  assert.throws(() => mailConfiguration({ HR_SMTP_PASS: "fixture", HR_SMTP_PORT: "25" }));
+});
+
+test("Web Push accepts only supported HTTPS push services and valid key lengths", () => {
+  const keys = { p256dh: webpush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16, 5).toString("base64url") };
+  const good = { endpoint: "https://fcm.googleapis.com/fcm/send/example", keys };
+  assert.deepEqual(normalizePushSubscription(good), good);
+  for (const endpoint of ["http://fcm.googleapis.com/send", "https://localhost/send", "https://127.0.0.1/send", "https://fcm.googleapis.com.evil.test/send", "https://fcm.googleapis.com:444/send", "https://other@fcm.googleapis.com/send"]) {
+    assert.equal(normalizePushSubscription({ ...good, endpoint }), null);
+  }
+  assert.equal(normalizePushSubscription({ ...good, keys: { ...keys, auth: "bad" } }), null);
+  assert.equal(subscriptionId(good.endpoint).length, 64);
+  assert.deepEqual(JSON.parse(pushPayload("dm:123", "direct")), { id: "dm:123", kind: "direct" });
+  assert.throws(() => pushPayload("https://example.com", "direct"));
+});
+
+test("Web Push sends only to the intended owner's active devices, deletes expired endpoints, and sends no sensitive text", async () => {
+  const signing = webpush.generateVAPIDKeys();
+  const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/example", keys: { p256dh: webpush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16, 1).toString("base64url") } };
+  const saved = { _id: subscriptionId(sub.endpoint), user: "employee-a", subscription: sub };
+  let filter, deleted;
+  const fake = { collection(name) {
+    if (name === "ops_push_config") return { findOne: async () => signing };
+    return {
+      find(query) { filter = query; return { limit() { return { toArray: async () => [saved] }; } }; },
+      deleteOne: async (query) => { deleted = query; },
+    };
+  } };
+  const sent = await deliverWorkspacePush(fake, ["employee-a", "employee-a"], { id: "dm:message", kind: "direct", body: "confidential" }, { send: async (subscription, payload, config) => {
+    assert.equal(subscription.endpoint, sub.endpoint);
+    assert.deepEqual(JSON.parse(payload), { id: "dm:message", kind: "direct" });
+    assert.equal(config.urgency, "high");
+  } });
+  assert.deepEqual(filter.user, { $in: ["employee-a"] });
+  assert.ok(filter.expiresAt.$gt instanceof Date);
+  assert.deepEqual(sent, { accepted: 1, attempted: 1 });
+  const failed = await deliverWorkspacePush(fake, ["employee-a"], { id: "dm:message", kind: "direct" }, { send: async () => { throw Object.assign(new Error("gone"), { statusCode: 410 }); } });
+  assert.equal(failed.accepted, 0);
+  assert.deepEqual(deleted, { _id: saved._id, user: saved.user });
+});
+
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+
+test("push subscription is tied to the signed-in account, rather than caller identity", async () => {
+  const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/new-device",
+    keys: { p256dh: webpush.generateVAPIDKeys().publicKey, auth: Buffer.alloc(16, 1).toString("base64url") }, user: "not-the-signed-in-user" };
+  let write;
+  const actor = { id: "employee-b", sessionExpiry: Date.now() + 3600000, db: { collection: () => ({
+    updateOne: async (...args) => { write = args; },
+    find: () => ({ sort: () => ({ skip: () => ({ project: () => ({ toArray: async () => [] }) }) }) }),
+  }) } };
+  assert.equal(await subscribeWorkspacePush(actor, sub), true);
+  assert.equal(write[0]._id, subscriptionId(sub.endpoint));
+  assert.equal(write[1].$set.user, actor.id);
+  assert.equal(write[1].$set.subscription.user, undefined);
+  assert.ok(+write[1].$set.expiresAt <= actor.sessionExpiry);
+});
+
+test("push-capable service worker displays a generic direct message when the workspace is in the background", async () => {
+  const handlers = {}, notifications = [], posted = [];
+  const self = { addEventListener: (type, handler) => { handlers[type] = handler; },
+    location: { origin: "https://decorsdigital.com" },
+    clients: { matchAll: async () => [{ url: "https://decorsdigital.com/admin/?page=projects", focused: false, visibilityState: "hidden", postMessage: (message) => posted.push(message) }] },
+    registration: { getNotifications: async () => [], showNotification: async (title, options) => notifications.push({ title, options }) },
+  };
+  runInNewContext(readFileSync(new URL("../public/decors-notifications.js", import.meta.url), "utf8"), { self, URL });
+  let task;
+  handlers.push({ data: { json: () => ({ id: "dm:fixture", kind: "direct", body: "confidential text" }) }, waitUntil: (promise) => { task = promise; } });
+  await task;
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].options.body, "You have a new direct message.");
+  assert.equal(notifications[0].options.silent, false);
+  assert.equal(notifications[0].options.tag, "decors:dm:fixture");
+  assert.equal(posted[0].type, "decors-notification-received");
+  assert.equal(posted[0].id, "dm:fixture");
+});

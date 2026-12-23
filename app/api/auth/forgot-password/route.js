@@ -1,18 +1,7 @@
 import crypto from "crypto";
 import { MongoClient } from "mongodb";
 import { NextResponse } from "next/server";
-import nodemailer from "nodemailer";
-
-// Create email transporter
-const createTransporter = () => {
-  return nodemailer.createTransport({
-    service: "gmail", // or your email service
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
-};
+import { sendWorkspaceMail } from "../../../operations/mail";
 
 export async function POST(request) {
   let client;
@@ -73,10 +62,7 @@ export async function POST(request) {
     const resetUrl = new URL("/admin/auth/reset-password/?token=" + encodeURIComponent(resetToken), process.env.NEXTAUTH_URL).href;
 
     // Send email
-    const transporter = createTransporter();
-
     const mailOptions = {
-      from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
       to: email,
       subject: "Password Reset Request - Decors Digital Admin",
       text: "Reset your password: " + resetUrl + "\nThis link expires in 1 hour. If you did not request it, ignore this email.",
@@ -104,7 +90,7 @@ export async function POST(request) {
       `,
     };
 
-    await transporter.sendMail(mailOptions);
+    await sendWorkspaceMail(mailOptions);
 
     return NextResponse.json(
       { message: "Password reset instructions have been sent to your email." },

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
 import HomeTasks from "./home-tasks";
+import { disableWorkspacePush } from "./push-client.mjs";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
@@ -395,6 +396,7 @@ export default function Workspace() {
   }
 
   async function logout() {
+    await disableWorkspacePush();
     await fetch("/api/admin/logout/", { method: "POST" }).catch(() => {});
     await signOut({ callbackUrl: "/admin/auth/signin/" });
   }

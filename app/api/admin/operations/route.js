@@ -9,6 +9,8 @@ import { employeeId, salaryInvoiceNumber } from "../../../operations/employee-id
 import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, messageScope, workspaceInbox } from "../../../operations/inbox";
+import { pushKeys, subscribeWorkspacePush, unsubscribeWorkspacePush, deliverWorkspacePush } from "../../../operations/web-push.mjs";
+import { HR_MAILBOX, workspaceMailConfigured } from "../../../operations/mail-settings.mjs";
 import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
 import { assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern, taskStatusEvent } from "../../../operations/projects.mjs";
 import { minutes } from "../../../operations/activity.mjs";
@@ -90,7 +92,7 @@ async function context(request) {
     check(profile && roles.includes(profile.workspaceRole) && profile.workspaceRole !== "admin");
   }
   const role = profile.workspaceRole;
-  return { id, role, name: profile.name, access: permissions(role), users, db, client, profile };
+  return { id, role, name: profile.name, access: permissions(role), users, db, client, profile, sessionExpiry: Number(token.exp) * 1000 };
 }
 
 function collections(db) {
@@ -315,11 +317,43 @@ async function mutate(request, actor) {
     return wfh ? "WFH" : policy && minutesOfDay(time) > minutesOfDay(policy.start) + policy.grace ? "Late" : "Present";
   }
 
+  const administratorIds = async () => {
+    const admins = await actor.client.db("decors_digital").collection("admins").find({ role: "admin", isActive: { $ne: false } }, { projection: { _id: 1 } }).toArray();
+    return [...admins.map((person) => String(person._id)), ...(process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD ? ["admin"] : [])];
+  };
+  const hrIds = async () => [...await administratorIds(), ...(await users.find({ workspaceAccount: true, isActive: true, workspaceRole: "hr" }, { projection: { _id: 1 } }).toArray()).map((person) => person._id)];
+  const pushTo = async (recipients, notificationId, kind = "workspace") => {
+    try {
+      const ids = [...new Set(recipients)].filter((person) => person && person !== id);
+      if (!ids.length) return;
+      const admins = await administratorIds();
+      const active = await users.find({ workspaceAccount: true, isActive: true, _id: { $in: ids } }, { projection: { _id: 1 } }).toArray();
+      const allowed = new Set([...admins, ...active.map((person) => person._id)]);
+      await deliverWorkspacePush(actor.db, ids.filter((person) => allowed.has(person)), { id: notificationId, kind });
+    } catch { /* A notification failure must never undo a saved message or HR action. */ }
+  };
+  const pushAdmins = async (notificationId, includeHR = false) => {
+    try { await pushTo(await (includeHR ? hrIds() : administratorIds()), notificationId); } catch {}
+  };
+
   const invoiceBytes = (payroll) => payroll.privateInvoicePdf
     ? unseal(payroll.privateInvoicePdf, "invoice:" + payroll._id)
     : payroll.invoicePdf ? Buffer.from(payroll.invoicePdf.value()) : payslip(payroll);
 
   switch (input.action) {
+    case "subscribePush": {
+      check(await subscribeWorkspacePush(actor, input.subscription), "Unsupported or invalid browser push subscription.", 400);
+      break;
+    }
+    case "unsubscribePush": {
+      await unsubscribeWorkspacePush(actor, input.endpoint);
+      break;
+    }
+    case "testPush": {
+      const result = await deliverWorkspacePush(actor.db, [id], { id: "test", kind: "test" }, { endpoint: field(input.endpoint, 4096) });
+      check(result.accepted > 0, "The browser push service did not accept the test. Re-enable desktop alerts and try again.", 502);
+      return Response.json(result);
+    }
     case "updateUsername": {
       check(actor.profile.workspaceAccount === true);
       const username = normalizeUsername(input.username);
@@ -391,11 +425,15 @@ async function mutate(request, actor) {
       } finally {
         await session.endSession();
       }
+      try {
+        const team = await users.find({ workspaceAccount: true, isActive: true }, { projection: { _id: 1 } }).toArray();
+        await pushTo([...team.map((person) => person._id), ...await administratorIds()], "announcement:" + announcement);
+      } catch {}
       return Response.json({ announcement, remaining: recipients.length });
     }
     case "deliverAnnouncement": {
       check(access.accounts);
-      check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Announcement email is not configured.", 503);
+      check(workspaceMailConfigured(), "Announcement email is not configured.", 503);
       const item = await ops.announcements.findOne({ _id: key() });
       check(item, "Announcement unavailable.", 404);
       const mail = announcementMail(item.title, item.body);
@@ -620,6 +658,7 @@ async function mutate(request, actor) {
     case "checkIn": {
       const status = await attendanceStatus(id, today, now);
       await ops.attendance.insertOne({ _id: today + ":" + id, user: id, day: today, checkIn: now, checkOut: null, status, ...record });
+      await pushAdmins("in:" + today + ":" + id, true);
       break;
     }
     case "checkOut":
@@ -653,12 +692,15 @@ async function mutate(request, actor) {
         check(!existing, "A request already covers these dates.", 409);
         dates = { start, end };
       }
-      await ops.requests.insertOne({ _id: randomUUID(), user: id, type: input.type, ...dates, detail: field(input.detail, 2000), status: "Pending", ...record });
+      const requestId = randomUUID();
+      await ops.requests.insertOne({ _id: requestId, user: id, type: input.type, ...dates, detail: field(input.detail, 2000), status: "Pending", ...record });
+      await pushAdmins("req:" + requestId, true);
       break;
     }
     case "approveAttendanceCorrection": {
       check(access.accounts, "Only an administrator can manually correct attendance.");
       const requestId = key();
+      let correctedUser;
       check(input.detail == null || (typeof input.detail === "string" && input.detail.length <= 1000), "Keep the review comment within 1,000 characters.", 400);
       const decision = input.detail?.trim() || "";
       const session = actor.client.startSession();
@@ -671,8 +713,10 @@ async function mutate(request, actor) {
           const times = manualAttendanceTimes(day, input.checkIn, input.checkOut, now);
           const status = await attendanceStatus(item.user, day, times.checkIn, session);
           await saveCorrection({ ops, item, reviewer: id, day, version: input.version, times, status, decision, now, session });
+          correctedUser = item.user;
         });
       } finally { await session.endSession(); }
+      if (correctedUser) await pushTo([correctedUser], "decision:" + requestId + ":Approved");
       break;
     }
     case "decideRequest": {
@@ -689,6 +733,7 @@ async function mutate(request, actor) {
       }
       if (item.type !== "Leave" || input.status !== "Approved") {
         await update(ops.requests, filter, { status: input.status, decision });
+        await pushTo([item.user], "decision:" + item._id + ":" + input.status);
         break;
       }
       const units = money(input.days);
@@ -709,6 +754,7 @@ async function mutate(request, actor) {
       } finally {
         await session.endSession();
       }
+      await pushTo([item.user], "decision:" + item._id + ":" + input.status);
       break;
     }
     case "client":
@@ -825,6 +871,7 @@ async function mutate(request, actor) {
       break;
     }
     case "moveTask": {
+      let event;
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
@@ -840,11 +887,13 @@ async function mutate(request, actor) {
             ...(revision ? { $push: { revisions: { $each: [revision], $slice: -30 } } } : {}),
           }, { session });
           check(result.matchedCount, "The task status changed. Try again.", 409);
-          await ops.project_events.insertOne({
-            _id: randomUUID(), ...taskStatusEvent(task, project, input.status, actor, revision), ...record,
-          }, { session });
+          event = { _id: randomUUID(), ...taskStatusEvent(task, project, input.status, actor, revision), ...record };
+          await ops.project_events.insertOne(event, { session });
         });
       } finally { await session.endSession(); }
+      if (event) {
+        try { await pushTo([...event.recipients, ...await administratorIds()], "project-event:" + event._id); } catch {}
+      }
       break;
     }
     case "startTimer": {
@@ -891,6 +940,7 @@ async function mutate(request, actor) {
       const entryId = randomUUID();
       await ops.time_entries.insertOne({ _id: entryId, user: id, task: task._id, project: task.project, title: task.name,
         day, duration, detail, status: "Pending", ...record });
+      await pushAdmins("time:" + entryId);
       if (process.env.OPS_REVIEW_EMAIL) {
         try {
           await sendWorkspaceMail({ to: process.env.OPS_REVIEW_EMAIL, subject: "Manual time entry awaiting review",
@@ -975,11 +1025,11 @@ async function mutate(request, actor) {
     }
     case "emailPayslip": {
       check(access.people);
-      check(process.env.EMAIL_USER && process.env.EMAIL_PASS, "Payroll email is not configured.", 503);
+      check(workspaceMailConfigured(), "Payroll email is not configured.", 503);
       const payroll = await ops.payroll.findOne({ _id: key(), status: "Paid" });
       check(payroll, "Confirm payment before sending a salary email.", 409);
-      const hrEmail = process.env.PAYROLL_HR_EMAIL;
-      const noReply = process.env.PAYROLL_NO_REPLY_EMAIL;
+      const hrEmail = HR_MAILBOX;
+      const noReply = process.env.PAYROLL_NO_REPLY_EMAIL || HR_MAILBOX;
       check([hrEmail, noReply].every((email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "")), "Configure the payroll HR and no-reply email addresses first.", 503);
       check((payroll?.generatedAt || payroll?.invoiceNumber) && !payroll.invoiceDeletedAt, "Generate the payslip invoice first.", 409);
       const employee = await activeUser(payroll.user);
@@ -1010,6 +1060,7 @@ async function mutate(request, actor) {
       }
       await ops.payroll.updateOne({ _id: payroll._id, delivery: "Sending" },
         { $set: { delivery: "Sent", sentAt: now, invoiceNumber, privateInvoicePdf, invoiceRevision: randomUUID() }, $unset: { invoicePdf: "" } });
+      await pushTo([payroll.user], "salary-email:" + payroll._id);
       break;
     }
     case "downloadAttachment": {
@@ -1043,6 +1094,10 @@ async function mutate(request, actor) {
       if (room) {
         const mentions = message.body.includes("@") ? mentionRecipients(message.body, input.mentionIds, await mentionCandidates(actor, ops, input.channel, input.room), input.channel) : { all: false, recipients: [] };
         await ops.messages.insertOne({ ...message, ...room, mentions });
+        try {
+          const recipients = (await mentionCandidates(actor, ops, input.channel, input.room)).map((person) => person._id);
+          await pushTo([...recipients, ...await administratorIds()], "message:" + message._id, "message");
+        } catch {}
         break;
       }
       const recipientId = field(input.recipient);
@@ -1053,6 +1108,7 @@ async function mutate(request, actor) {
       check(recipient._id !== id, "Choose another team member.", 400);
       const mentions = mentionRecipients(message.body, input.mentionIds, [recipient], "direct");
       await ops.messages.insertOne({ ...message, participants: [id, recipient._id], recipientName: recipient.name, mentions });
+      await pushTo([recipient._id], "dm:" + message._id, "direct");
       break;
     }
     default:
@@ -1071,7 +1127,8 @@ async function handle(request, write) {
     const query = new URL(request.url).searchParams;
     const ops = collections(actor.db);
     let result;
-    if (query.has("messagesUnread")) result = await messageUnread(actor, ops);
+    if (query.has("pushKey")) result = { publicKey: (await pushKeys(actor.db)).publicKey };
+    else if (query.has("messagesUnread")) result = await messageUnread(actor, ops);
     else if (query.has("searchTasks")) {
       const pattern = taskSearchPattern(query.get("searchTasks"));
       const allowed = await ops.projects.find(projectScope(actor), { projection: { _id: 1, name: 1 } }).toArray();
