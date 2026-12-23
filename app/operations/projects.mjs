@@ -32,3 +32,36 @@ export function matchesAssignees(task, selected) {
 export function taskSearchPattern(term) {
   return String(term || "").trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+// One event per successful transition. Project scope is checked again by the
+// inbox, so a former team member cannot read activity after losing access.
+export function taskStatusEvent(task, project, status, actor, revision) {
+  const team = new Set(teamIds(project));
+  const recipients = [...new Set([...assigneeIds(task), task.supervisor, project.manager])]
+    .filter((person) => person && person !== actor.id && team.has(person));
+  const transition = task.status + " → " + status;
+  return {
+    kind: "task-status",
+    project: project._id,
+    recipients,
+    title: revision ? "Changes requested" : "Task moved to " + status,
+    detail: task.name + " · " + transition + (revision ? ": " + revision.note.slice(0, 140) : ""),
+    subject: "task:" + task._id,
+  };
+}
+
+export function projectEventFilter(actor, projectIds) {
+  return {
+    project: { $in: projectIds },
+    $or: [
+      { user: actor.id },
+      { kind: "task-status", createdBy: { $ne: actor.id }, ...(!actor.access.accounts ? { recipients: actor.id } : {}) },
+    ],
+  };
+}
+
+export function sortWorkspaceTasks(tasks) {
+  return [...tasks].sort((a, b) => Number(a.status === "Completed") - Number(b.status === "Completed") ||
+    (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99") ||
+    String(a.name || "").localeCompare(String(b.name || "")));
+}

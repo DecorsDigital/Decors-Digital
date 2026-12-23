@@ -10,7 +10,7 @@ import { seal, unseal } from "../../../operations/payroll-private.mjs";
 import { canClock, normalizeIp, requestIp } from "../../../operations/office-network.mjs";
 import { markInboxRead, messageScope, workspaceInbox } from "../../../operations/inbox";
 import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
-import { assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern } from "../../../operations/projects.mjs";
+import { assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern, taskStatusEvent } from "../../../operations/projects.mjs";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
@@ -840,13 +840,9 @@ async function mutate(request, actor) {
             ...(revision ? { $push: { revisions: { $each: [revision], $slice: -30 } } } : {}),
           }, { session });
           check(result.matchedCount, "The task status changed. Try again.", 409);
-          if (revision) {
-            const recipients = assigneeIds(task).filter((person) => teamIds(project).includes(person));
-            if (recipients.length) await ops.project_events.insertMany(recipients.map((user) => ({
-              _id: randomUUID(), user, project: project._id, title: "Changes requested", detail: task.name + ": " + revision.note.slice(0, 140),
-              subject: "task:" + task._id, ...record,
-            })), { session });
-          }
+          await ops.project_events.insertOne({
+            _id: randomUUID(), ...taskStatusEvent(task, project, input.status, actor, revision), ...record,
+          }, { session });
         });
       } finally { await session.endSession(); }
       break;

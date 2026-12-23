@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { assigneeIds, teamIds, matchesAssignees, taskReviewer } from "../operations/projects.mjs";
+import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
+import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
+import HomeTasks from "./home-tasks";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
 import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, requestTypes, statuses, taskTransition } from "../operations/rules.mjs";
@@ -22,7 +24,7 @@ const attendanceTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 const descriptions = {
-  Overview: "Track your work and see what needs your attention.",
+  Home: "Track your work and see what needs your attention.",
   Time: "Track time on assigned tasks and review manual entries.",
   Attendance: "Check in, check out, and review recorded working hours.",
   Requests: "Submit leave, WFH, or overtime and track decisions.",
@@ -92,7 +94,9 @@ export default function Workspace() {
   const [muteMessages, setMuteMessages] = useState(false);
   const [payrollSummary, setPayrollSummary] = useState({ basic: 0, additions: 0, deductions: 0 });
   const netDraft = payrollSummary.basic + payrollSummary.additions - payrollSummary.deductions;
-  const [tab, setTabState] = useState("Overview");
+  const [tabState, setTabState] = useState("Home");
+  const [locationReady, setLocationReady] = useState(false);
+  const tab = data && !workspaceTabs(data.access).includes(tabState) ? "Home" : tabState;
   const [navigation, setNavigation] = useState([]);
   const [scrolled, setScrolled] = useState(false);
   const [dragId, setDragId] = useState("");
@@ -122,7 +126,7 @@ export default function Workspace() {
   const [thread, setThread] = useState("team");
   const [openedTask, setOpenedTask] = useState("");
   const [editTask, setEditTask] = useState(false);
-  const [projectView, setProjectView] = useState("board");
+  const [projectView, setProjectView] = useState("list");
   const [assigneeFilter, setAssigneeFilter] = useState([]);
   const [channelSearch, setChannelSearch] = useState("");
   const [showChannels, setShowChannels] = useState(false);
@@ -165,7 +169,44 @@ export default function Workspace() {
   }, []);
   const hasData = Boolean(data);
   useEffect(() => setMuteMessages(localStorage.getItem("decor-message-badge") === "muted"), []);
+  // Restore navigation before the initial API request so older focused projects
+  // and tasks are fetched with their normal server-side access checks.
+  useEffect(() => {
+    const restore = () => {
+      const location = readWorkspaceLocation(window.location.search);
+      setTabState(location.tab);
+      setProjectId(location.projectId);
+      setOpenedTask(location.taskId);
+      setProjectView(location.projectView);
+      setThread(location.thread);
+      setAttendancePerson(location.attendancePerson);
+      setEditTask(false);
+      setChatPopupProject("");
+      focusProject.current = { project: location.projectId, task: location.taskId };
+    };
+    restore();
+    setLocationReady(true);
+    const onPopState = () => {
+      restore();
+      setNavigation([]);
+      void load().catch((failure) => setError(failure.message));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [load]);
   useEffect(() => { load().catch((failure) => setError(failure.message)); }, [load]);
+  useEffect(() => {
+    if (!locationReady || !data) return;
+    if (tabState !== tab) setTabState(tab);
+    const task = data.tasks.find((item) => item._id === openedTask);
+    const project = data.projects.find((item) => item._id === (task?.project || projectId)) || data.projects[0];
+    const employee = data.access.people && data.people.some((item) => item._id === attendancePerson) ? attendancePerson : "";
+    if (tab === "Attendance" && attendancePerson && !employee) setAttendancePerson("");
+    const search = workspaceLocationSearch(window.location.search, {
+      tab, projectId: project?._id || "", taskId: task?._id || "", projectView, thread, attendancePerson: employee,
+    });
+    if (search !== window.location.search) window.history.replaceState(window.history.state, "", window.location.pathname + search + window.location.hash);
+  }, [locationReady, data, tab, tabState, projectId, openedTask, projectView, thread, attendancePerson]);
   useLiveRefresh(load, 6000, hasData);
 
   const refreshSection = useCallback(() => refreshMore(tab), [refreshMore, tab]);
@@ -216,7 +257,9 @@ export default function Workspace() {
   }
 
   function setTab(next) {
-    if (next === tab) return;
+    if (next === "Overview") next = "Home";
+    if (next === tab || (data && !workspaceTabs(data.access).includes(next))) return;
+    if (tab === "Projects") { setOpenedTask(""); setEditTask(false); }
     setNavigation((previous) => [...previous, { tab, projectId, thread }].slice(-30));
     setTabState(next);
     setChatPopupProject("");
@@ -228,7 +271,7 @@ export default function Workspace() {
     const previous = navigation.at(-1);
     setNavigation((history) => history.slice(0, -1));
     setOpenedTask(""); setEditTask(false); setChatPopupProject("");
-    setTabState(previous?.tab || "Overview");
+    setTabState(previous?.tab || "Home");
     if (previous?.tab === "Projects") {
       setProjectId(previous.projectId);
       focusProject.current = { project: previous.projectId, task: "" };
@@ -374,7 +417,6 @@ export default function Workspace() {
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || projects.find((project) => project.manager === id)?.managerName || (id === "admin" ? "Administrator" : "Team member");
   const todayEntry = attendance.find((entry) => entry.day === today && entry.user === me.id);
-  const pending = requests.filter((item) => item.status === "Pending");
   const myTasks = tasks.filter((task) => assigneeIds(task).includes(me.id) && task.status !== "Completed");
   const openedRecord = tasks.find((task) => task._id === openedTask);
   const project = projects.find((item) => item._id === (openedRecord?.project || projectId)) || projects[0];
@@ -392,7 +434,7 @@ export default function Workspace() {
   const projectMembers = managerOptions.filter(([id]) => teamIds(project).includes(id));
   const canReviewTask = (task) => Boolean(project && taskReviewer(task, project, { id: me.id, access }));
   const isAssigned = (task) => assigneeIds(task).includes(me.id);
-  const openTask = (task) => { setOpenedTask(task._id); setEditTask(false); setError(""); };
+  const openTask = (task) => { setOpenedTask(task._id); setProjectId(task.project); focusProject.current = { project: task.project, task: task._id }; setEditTask(false); setError(""); };
   const editTaskFromBoard = (task) => { openTask(task); setEditTask(true); };
   const deleteTask = (task) => confirmAction("Delete task?", "Remove “" + task.name + "” from the board. Recorded time and comments will be retained in storage.", "Delete task", async () => {
     if (await submit({ action: "deleteTask", id: task._id })) {
@@ -451,7 +493,7 @@ export default function Workspace() {
   ];
   const chatTitle = chatGroups.flatMap(([, items]) => items).find(([id]) => id === thread)?.[1] || "Conversation";
   const tabLabel = (name) => name === "Profile" ? "My settings" : name === "Meals" && access.manageMeals ? "Meal Management" : name;
-  const tabs = ["Overview", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "Rating", ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
+  const tabs = workspaceTabs(access);
 
   return <div className={styles.shell} data-theme={theme} data-collapsed={collapsed} data-workspace-tab={tab}>
     <aside className={styles.sidebar}>
@@ -464,8 +506,8 @@ export default function Workspace() {
     <main className={styles.content}>
       <header className={styles.header} data-scrolled={scrolled}>
         <nav className={styles.breadcrumb} aria-label="Breadcrumb">
-          {tab !== "Overview" && <button type="button" className={styles.backButton} onClick={goBack} aria-label="Go back" title="Go back"><Icon name="Back" /></button>}
-          <button type="button" onClick={() => { setTab("Overview"); setOpenedTask(""); }} aria-label="Workspace overview">Workspace</button>
+          {tab !== "Home" && <button type="button" className={styles.backButton} onClick={goBack} aria-label="Go back" title="Go back"><Icon name="Back" /></button>}
+          <button type="button" onClick={() => { setTab("Home"); setOpenedTask(""); }} aria-label="Workspace home">Workspace</button>
           <Icon name="Chevron" />
           {tab === "Projects" && project ? <><button type="button" onClick={() => projectSelect.current?.focus()}>Projects</button><Icon name="Chevron" /><span aria-current="page" title={project.name}>{project.name}</span></> :
             tab === "Messages" ? <><button type="button" onClick={() => { setThread("team"); setShowChannels(true); }}>Messages</button><Icon name="Chevron" /><span aria-current="page">{chatTitle}</span></> :
@@ -489,21 +531,13 @@ export default function Workspace() {
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {notice && <div className={styles.saveToast} role="status"><span aria-hidden="true">✓</span>{notice}</div>}
       <fieldset disabled={busy} className={styles.body}>
-        {["Overview", "Attendance"].includes(tab) && <section className={styles.workday}>
+        {["Home", "Attendance"].includes(tab) && <section className={styles.workday}>
           <div><div className={styles.metricIcon} data-tone="teal"><Icon name="Attendance" /></div><div><h2>Today’s attendance</h2><p>{todayEntry?.status || "You haven’t checked in yet."}
             {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p>{officeNetwork?.enabled && <p>{officeNetwork.allowed ? "Office network verified." : "Office network required for clock-in and clock-out."}</p>}</div></div>
           {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}<Icon name="Arrow" /></button>}
         </section>}
-        {tab === "Overview" && <>
-          <div className={styles.metrics}>{[
-            ["My open tasks", myTasks.length, "Projects", "blue"],
-            ["Pending requests", pending.length, "Requests", "amber"],
-            ["Active projects", projects.length, "Projects", "violet"],
-          ].map(([label, count, destination, tone]) => <button key={label} className={styles.metricCard} data-tone={tone} onClick={() => setTab(destination)}>
-            <span><span className={styles.metricIcon} data-tone={tone}><Icon name={destination} /></span><Icon name="Arrow" /></span><strong>{count}</strong><span>{label}</span>
-          </button>)}</div>
-          <Panel title="My upcoming work"><Rows items={[...myTasks].sort((a, b) => a.deadline.localeCompare(b.deadline)).slice(0, 5)} empty="No open tasks assigned to you." render={(task) => <div className={styles.row}><div><strong>{task.name}</strong><p>Due {task.deadline}</p></div><span className={styles.status} data-status={task.status}>{task.status}</span></div>} /></Panel>
-        </>}
+        {tab === "Home" && <HomeTasks tasks={tasks} projects={projects} me={me} access={access}
+          today={today} personName={personName} openTask={(task) => openProjectTarget(task.project, task._id)} />}
         {tab === "Attendance" && <>
           <Panel title="Attendance activity">
             {access.people && <label>Employee<select value={attendancePerson} onChange={(event) => setAttendancePerson(event.target.value)}><option value="">My attendance</option>{employeeOptions.filter(([id]) => id !== me.id).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>}
@@ -644,9 +678,12 @@ export default function Workspace() {
             </div>
             {projectView === "list" && <div className={styles.taskList} aria-label="Tasks">
               <div className={styles.taskListHead} data-manages={Boolean(manages)}><span>Task</span><span>Assignees</span><span>Due date</span><span>Status</span>{manages && <span>Actions</span>}</div>
-              {board.length ? board.map((task) => <div key={task._id} className={styles.taskListRow} data-manages={Boolean(manages)}>
+              {board.length ? sortWorkspaceTasks(board).map((task) => <div key={task._id} className={styles.taskListRow} data-manages={Boolean(manages)}>
                 <button className={styles.taskTitle} onClick={() => openTask(task)}>{task.name}</button><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><time>{task.deadline}</time>
-                <span className={styles.status} data-status={task.status}>{task.status}</span>
+                <div className={styles.listStatusCell}><span className={styles.status} data-status={task.status}>{task.status}</span>
+                  {statuses.some((to) => taskTransition(task.status, to, canReviewTask(task), isAssigned(task))) && <select className={styles.listStatusMove} aria-label={"Move " + task.name} value="" onChange={(event) => moveTask(task, event.target.value)}>
+                    <option value="" disabled>Move task</option>{statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), isAssigned(task))).map((to) => <option key={to}>{to}</option>)}
+                  </select>}</div>
                 {manages && <TaskControls task={task} edit={editTaskFromBoard} remove={deleteTask} />}
               </div>) : <p className={styles.emptyProject}>No tasks match these filters.</p>}
             </div>}

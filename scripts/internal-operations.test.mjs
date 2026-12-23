@@ -400,3 +400,65 @@ test("meal feedback is private to meal managers and never includes other rating 
   });
   assert.equal(calls, 4);
 });
+
+import { readWorkspaceLocation, workspaceLocationSearch, workspaceTabs } from "../app/operations/workspace-location.mjs";
+import { taskStatusEvent, projectEventFilter, sortWorkspaceTasks } from "../app/operations/projects.mjs";
+
+test("workspace URLs retain exact sections and project/task selection on reload", () => {
+  for (const tab of workspaceTabs(permissions("admin"))) {
+    const state = { tab, projectId: "project-1", taskId: "task-1", projectView: "board", thread: "direct:person-1", attendancePerson: "employee-1" };
+    const query = workspaceLocationSearch("?campaign=internal", state);
+    const restored = readWorkspaceLocation(query, permissions("admin"));
+    assert.equal(restored.tab, tab);
+    assert.equal(new URLSearchParams(query).get("campaign"), "internal");
+    if (tab === "Projects") {
+      assert.equal(restored.projectId, "project-1");
+      assert.equal(restored.taskId, "task-1");
+      assert.equal(restored.projectView, "board");
+    } else assert.equal(restored.projectId, "");
+    if (tab === "Attendance") assert.equal(restored.attendancePerson, "employee-1");
+    if (tab === "Messages") assert.equal(restored.thread, "direct:person-1");
+  }
+  assert.equal(readWorkspaceLocation("?page=overview").tab, "Home");
+  assert.equal(readWorkspaceLocation("?page=somewhere").tab, "Home");
+  assert.equal(readWorkspaceLocation("?page=settings", permissions("employee")).tab, "Home");
+  assert.equal(readWorkspaceLocation("?page=attendance&employee=other", permissions("employee")).attendancePerson, "");
+  assert.equal(readWorkspaceLocation("?page=messages&thread=unknown:room").thread, "team");
+  assert.equal(readWorkspaceLocation("?page=projects").projectView, "list");
+});
+
+test("every allowed status transition sends one scoped event to the project manager, supervisor and assignees", () => {
+  const project = { _id: "p", manager: "manager", members: ["a", "b", "supervisor"] };
+  const task = { _id: "t", name: "Artwork", assignees: ["a", "b", "removed"], supervisor: "supervisor" };
+  const moves = [
+    ["Backlog", "To Do"], ["To Do", "In Progress"], ["In Progress", "In Review"],
+    ["In Review", "Changes Requested"], ["Changes Requested", "In Revision"],
+    ["In Revision", "In Review"], ["In Review", "Completed"],
+  ];
+  for (const [from, to] of moves) {
+    const actor = { id: "a", access: permissions("admin") };
+    assert.equal(taskTransition(from, to, true, true), true);
+    const event = taskStatusEvent({ ...task, status: from }, project, to, actor, to === "Changes Requested" ? { note: "Revise headline" } : null);
+    assert.equal(event.kind, "task-status");
+    assert.equal(event.subject, "task:t");
+    assert.deepEqual(event.recipients, ["b", "supervisor", "manager"]);
+    assert.ok(event.detail.includes(from + " → " + to));
+    if (to === "Changes Requested") assert.ok(event.detail.includes("Revise headline"));
+    assert.equal(event.project, "p");
+  }
+  const employeeFilter = projectEventFilter({ id: "b", access: permissions("employee") }, ["p"]);
+  assert.deepEqual(employeeFilter, { project: { $in: ["p"] }, $or: [{ user: "b" }, { kind: "task-status", createdBy: { $ne: "b" }, recipients: "b" }] });
+  const adminFilter = projectEventFilter({ id: "admin", access: permissions("admin") }, ["p"]);
+  assert.deepEqual(adminFilter, { project: { $in: ["p"] }, $or: [{ user: "admin" }, { kind: "task-status", createdBy: { $ne: "admin" } }] });
+});
+
+test("unified task list prioritizes due dates and keeps completed work last", () => {
+  const tasks = [
+    { name: "Completed", status: "Completed", deadline: "2026-12-01" },
+    { name: "Later", status: "To Do", deadline: "2026-12-29" },
+    { name: "Soon", status: "In Review", deadline: "2026-12-23" },
+    { name: "Unscheduled", status: "Backlog" },
+  ];
+  assert.deepEqual(sortWorkspaceTasks(tasks).map((task) => task.name), ["Soon", "Later", "Unscheduled", "Completed"]);
+  assert.equal(tasks[0].name, "Completed");
+});

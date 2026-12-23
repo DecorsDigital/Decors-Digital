@@ -913,3 +913,50 @@
 .correctionPill { display: inline-flex; align-items: center; gap: 5px; color: #218b70; font-weight: 650; }
 .correctionPill svg { width: 15px; height: 15px; }
 @media(max-width: 640px) { .correctionTimes { grid-template-columns: 1fr; } .correctionActions button { width: 100%; } }
+
+/* Compact task KPIs and unified cross-project list. */
+.homeTasks { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
+.homeTasksHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; }
+.homeTaskFilters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.homeTaskFilters .segment { gap: 2px; padding: 2px; border: 1px solid var(--line); background: var(--panel-alt); border-radius: 8px; }
+.shell .homeTaskFilters .segment button { border: 0; min-height: 31px; padding: 5px 10px; }
+.homeTaskFilters .boardSearch { flex: 1 1 210px; }
+.homeStatusFilters { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; padding: 0 18px 14px; border-bottom: 1px solid var(--line); }
+.shell .homeStatusFilters > button { gap: 6px; flex: 0 0 auto; min-height: 36px; padding: 5px 9px; font-size: 12px; font-weight: 550; border-radius: 8px; }
+.shell .homeStatusFilters > button[aria-pressed="true"] { color: var(--selection); border-color: var(--accent); background: var(--accent-soft); }
+.homeStatusFilters .status { padding: 2px 5px; background: transparent; font-size: 11px; }
+.homeStatusFilters strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.homeAllLabel { color: var(--muted); }
+.homeTaskList { min-width: 0; }
+.homeTaskListHead, .homeTaskListRow { display: grid; grid-template-columns: minmax(160px, 2fr) minmax(80px, .8fr) minmax(90px, .8fr) minmax(126px, 1fr) minmax(66px, .62fr); gap: 10px; align-items: center; padding: 9px 18px; border-bottom: 1px solid var(--faint-line); }
+.homeTaskListHead { background: var(--panel-alt); color: var(--muted); font-size: 12px; font-weight: 600; }
+.homeTaskListRow { min-height: 59px; }
+.homeTaskListRow:hover { background: var(--panel-alt); }
+.homeTaskListRow > div { min-width: 0; overflow-wrap: anywhere; }
+.homeTaskName { display: grid; gap: 2px; }
+.shell .homeTaskName .taskTitle { text-align: left; justify-content: flex-start; min-height: 22px; line-height: 1.35; font-size: 13px; color: var(--ink); }
+.shell .homeTaskName .taskTitle:hover { color: var(--selection); text-decoration: underline; }
+.homeTaskName small { color: var(--muted); font-size: 11px; }
+.homeTaskListRow .status { max-width: 100%; }
+.homeTaskFooter { padding: 9px 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
+.shell .homeTaskFooter button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.homeTaskEmpty { padding: 24px 18px; color: var(--muted); text-align: center; }
+.listStatusCell { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
+.shell .listStatusMove { min-height: 28px; max-width: 100%; font-size: 11px; padding: 3px 22px 3px 6px; }
+.shell .status[data-status="Completed"] { color: var(--good-ink); background: var(--good-bg); }
+.shell .status[data-status="In Review"] { color: var(--warn-ink); background: var(--warn-bg); }
+.shell .status[data-status="Changes Requested"] { color: var(--bad-ink); background: var(--bad-bg); }
+@media(max-width: 960px) {
+  .homeTaskListHead, .homeTaskListRow { grid-template-columns: minmax(115px, 1.6fr) minmax(64px, .7fr) minmax(78px, .7fr) minmax(96px, 1fr) minmax(55px,.55fr); gap: 7px; padding-inline: 12px; }
+}
+@media(max-width: 760px) {
+  .homeTasksHeader { padding: 12px; align-items: flex-start; }
+  .homeTaskFilters { width: 100%; gap: 8px; }
+  .homeStatusFilters { padding: 0 12px 12px; gap: 5px; }
+  .shell .homeStatusFilters > button { min-height: 32px; padding: 3px 6px; }
+  .homeTaskListHead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .homeTaskListRow { grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 8px; padding: 11px 12px; }
+  .homeTaskName { grid-column: 1 / -1; }
+  .homeTaskAssignees { justify-self: start; }
+  .homeTaskFooter { padding-inline: 12px; }
+}
