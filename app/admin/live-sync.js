@@ -30,6 +30,7 @@ export function useLiveRefresh(refresh, interval = 5000, enabled = true, backgro
     const timer = setInterval(() => void tick(), interval);
     document.addEventListener("visibilitychange", refreshNow);
     window.addEventListener("focus", refreshNow);
+    if (background) window.addEventListener("blur", refreshNow);
     window.addEventListener(LIVE_REFRESH, refreshNow);
     void tick();
     return () => {
@@ -37,6 +38,7 @@ export function useLiveRefresh(refresh, interval = 5000, enabled = true, backgro
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshNow);
       window.removeEventListener("focus", refreshNow);
+      if (background) window.removeEventListener("blur", refreshNow);
       window.removeEventListener(LIVE_REFRESH, refreshNow);
     };
   }, [refresh, interval, enabled, background]);

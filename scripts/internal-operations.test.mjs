@@ -462,3 +462,38 @@ test("unified task list prioritizes due dates and keeps completed work last", ()
   assert.deepEqual(sortWorkspaceTasks(tasks).map((task) => task.name), ["Soon", "Later", "Unscheduled", "Completed"]);
   assert.equal(tasks[0].name, "Completed");
 });
+
+
+import { showDesktopAlert } from "../app/admin/desktop-alerts.mjs";
+
+test("desktop alert displays directly without depending on service-worker readiness", async () => {
+  class Native {
+    static permission = "granted";
+    constructor() { queueMicrotask(() => this.onshow?.()); }
+    close() {}
+  }
+  let registrationCalls = 0;
+  const result = await showDesktopAlert({
+    title: "Decor's OS", options: {}, NotificationClass: Native,
+    getRegistration: () => { registrationCalls++; throw new Error("Not needed"); },
+  });
+  assert.equal(result, "native");
+  assert.equal(registrationCalls, 0);
+});
+
+test("desktop alert falls back to persistent notifications and times out on stalled registration", async () => {
+  class UnsupportedNative {
+    static permission = "granted";
+    constructor() { throw new TypeError("Unsupported"); }
+  }
+  let calls = 0;
+  const args = { title: "Decor's OS", options: {}, NotificationClass: UnsupportedNative };
+  assert.equal(await showDesktopAlert({ ...args, getRegistration: async () => ({ showNotification: async () => { calls++; } }) }), "service-worker");
+  assert.equal(calls, 1);
+  await assert.rejects(showDesktopAlert({ ...args, getRegistration: () => new Promise(() => {}), timeoutMs: 10 }), /did not become ready/);
+});
+
+test("blocked browser notification permission is reported without trying delivery", async () => {
+  class Blocked { static permission = "denied"; }
+  await assert.rejects(showDesktopAlert({ title: "Test", options: {}, NotificationClass: Blocked }), /Allow notifications/);
+});

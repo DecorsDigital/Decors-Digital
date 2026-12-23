@@ -960,3 +960,6 @@
   .homeTaskAssignees { justify-self: start; }
   .homeTaskFooter { padding-inline: 12px; }
 }
+
+/* Native alert setup and delivery feedback. */
+.desktopFeedback { padding: 0 12px 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }

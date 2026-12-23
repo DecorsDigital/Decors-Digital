@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./workspace-ui";
+import { showDesktopAlert, withDeadline } from "./desktop-alerts.mjs";
 import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
 
@@ -75,7 +76,12 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
   }, []);
   const playSound = useCallback(async () => {
     const context = audio.current;
-    if (!context || context.state !== "running") return;
+    if (!context || context.state === "closed") return;
+    if (context.state !== "running") {
+      try { await withDeadline(context.resume(), 1200, "Audio needs a browser interaction."); }
+      catch { return; }
+    }
+    if (context.state !== "running") return;
     // A distinctive three-note chime, with a brief harmonic layer.
     [523.25, 783.99, 1046.5].forEach((frequency, index) => {
       const when = context.currentTime + index * 0.145;
@@ -94,38 +100,63 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     });
   }, []);
   const [desktop, setDesktop] = useState("unsupported");
+  const [desktopFeedback, setDesktopFeedback] = useState("");
+  const [testingDesktop, setTestingDesktop] = useState(false);
   const registration = useRef(null);
   const desktopEnabled = useRef(false);
+  const desktopPending = useRef(new Map());
+  const desktopDelivering = useRef(false);
   const announceDesktop = useCallback(async (item, test = false) => {
-    if (!("Notification" in window) || Notification.permission !== "granted") return;
-    // Native notifications intentionally contain no message body, salary information,
-    // or other confidential details that might appear on a lock screen.
+    if (!("Notification" in window) || !window.isSecureContext) throw new Error("Desktop notifications require a supported browser and a secure connection.");
+    // Native notifications intentionally contain no message body or confidential information.
     const title = test ? "Decor's OS notifications" : "Decor's OS";
-    const body = test ? "Desktop notifications are working." : item.tab === "Messages" ? (item.important ? "You have a new mention." : "You have a new message.") : "You have a new workspace notification.";
-    const options = { body, icon: "/assets/images/logos/decors-os.webp", tag: test ? "decors-notification-test" : "decors:" + item.id, data: { id: item.id } };
+    const body = test ? "Desktop notifications are working." : item.tab === "Messages" ? (item.important ? "You have a new mention." : item.subject?.startsWith("direct:") ? "You have a new direct message." : "You have a new message.") : "You have a new workspace notification.";
+    const options = { body, icon: "/assets/images/logos/decors-os.webp", tag: test ? "decors-notification-test" : "decors:" + item.id, silent: false, data: { id: item.id } };
+    const getRegistration = async () => {
+      if (!("serviceWorker" in navigator)) throw new Error("Persistent notifications are unsupported.");
+      if (!registration.current) registration.current = navigator.serviceWorker.register("/decors-notifications.js", { scope: "/admin/" });
+      const reg = await registration.current;
+      return reg.active ? reg : await navigator.serviceWorker.ready;
+    };
     try {
-      if ("serviceWorker" in navigator) {
-        if (!registration.current) registration.current = navigator.serviceWorker.register("/decors-notifications.js", { scope: "/admin/" });
-        const reg = await registration.current;
-        const ready = reg.active ? reg : await navigator.serviceWorker.ready;
-        await ready.showNotification(title, options);
-        return;
-      }
-    } catch { registration.current = null; }
-    const notice = new Notification(title, options);
-    notice.onclick = () => { window.focus(); notice.close(); window.dispatchEvent(new CustomEvent("decors-notification-click", { detail: item.id })); };
+      return await showDesktopAlert({ title, options, NotificationClass: window.Notification, getRegistration,
+        onClick: () => { window.focus(); window.dispatchEvent(new CustomEvent("decors-notification-click", { detail: item.id })); } });
+    } catch (error) {
+      registration.current = null;
+      throw error;
+    }
   }, []);
+  async function testDesktopAlert() {
+    if (testingDesktop) return;
+    setTestingDesktop(true);
+    setWriteError("");
+    setDesktopFeedback("");
+    try {
+      const playTest = async () => {
+        if (sound) {
+          try { await withDeadline(unlockAudio(), 1500, "Audio needs an interaction."); await playSound(); } catch { /* OS can still play its own alert sound. */ }
+        }
+      };
+      await Promise.all([announceDesktop({ id: "test" }, true), playTest()]);
+      setDesktopFeedback("Test alert submitted to your browser. If no banner appears, check system notification permissions and Focus or Do Not Disturb.");
+    } catch (error) {
+      setWriteError("Test alert failed: " + error.message);
+      throw error;
+    } finally { setTestingDesktop(false); }
+  }
   async function toggleDesktop() {
     setWriteError("");
+    setDesktopFeedback("");
     if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
     if (desktopEnabled.current) {
-      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; setDesktop("off"); return;
+      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; desktopPending.current.clear(); setDesktop("off"); return;
     }
     const permission = await Notification.requestPermission();
     if (permission !== "granted") { setDesktop(permission === "denied" ? "blocked" : "off"); return; }
+    // Only persist the enabled state after the browser accepts a native test.
+    await testDesktopAlert();
     localStorage.setItem("decors-desktop-notifications", "on");
     desktopEnabled.current = true; setDesktop("on");
-    await announceDesktop({ id: "test" }, true);
   }
   useEffect(() => {
     const update = () => {
@@ -174,18 +205,44 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     }
     if (incoming.some((item) => item.tab !== "Messages")) notifyWorkspaceChanged();
     if (sound && relevant.length) void playSound().catch(() => {});
-    if (!foreground && desktopEnabled.current && relevant.length) {
-      // Deduplicate native banners on multiple open workspace tabs.
-      const key = "decors-native-notified:" + userId;
-      const deliver = async () => {
-        let seen = [];
-        try { seen = JSON.parse(localStorage.getItem(key) || "[]"); } catch {}
-        const unseen = relevant.filter((item) => !seen.includes(item.id));
-        localStorage.setItem(key, JSON.stringify([...seen, ...unseen.map((item) => item.id)].slice(-250)));
-        for (const item of unseen.slice(0, 5)) await announceDesktop(item).catch(() => {});
-      };
-      if (navigator.locks) void navigator.locks.request(key, deliver).catch(() => {});
-      else void deliver().catch(() => {});
+    // Retain failed background notifications for retry on the next inbox poll.
+    // Do not record an event as delivered until the browser actually accepts it.
+    if (foreground || !desktopEnabled.current) {
+      desktopPending.current.clear();
+    } else {
+      for (const item of relevant) desktopPending.current.set(item.id, item);
+      const pending = desktopPending.current;
+      if (pending.size && !desktopDelivering.current) {
+        desktopDelivering.current = true;
+        const key = "decors-native-notified:" + userId;
+        const deliver = async () => {
+          let seen = [];
+          try { seen = JSON.parse(localStorage.getItem(key) || "[]"); if (!Array.isArray(seen)) seen = []; } catch {}
+          for (const item of [...pending.values()].slice(0, 5)) {
+            if (!desktopEnabled.current || (document.visibilityState === "visible" && document.hasFocus())) break;
+            if (seen.includes(item.id)) { pending.delete(item.id); continue; }
+            try {
+              await announceDesktop(item);
+              pending.delete(item.id);
+              seen = [...seen, item.id].slice(-250);
+              try { localStorage.setItem(key, JSON.stringify(seen)); } catch {}
+              setDesktopFeedback((old) => old.startsWith("Desktop delivery failed") ? "" : old);
+            } catch (failure) {
+              setDesktopFeedback("Desktop delivery failed: " + failure.message + " Retrying while this workspace stays open.");
+              break;
+            }
+          }
+        };
+        void (async () => {
+          try {
+            if (navigator.locks) await navigator.locks.request(key, { ifAvailable: true }, (lock) => lock ? deliver() : undefined);
+            else await deliver();
+          } catch {
+            // A cross-tab lock may not be available in some browser contexts.
+            await deliver().catch(() => {});
+          } finally { desktopDelivering.current = false; }
+        })();
+      }
     }
   }, [rows, loading, error, sound, playSound, activeThread, announceDesktop, userId]);
 
@@ -260,9 +317,10 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
           <button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
         <div className={styles.desktopControls}>
           <div><Icon name="Desktop" /><span><strong>Desktop alerts</strong><small>{desktop === "blocked" ? "Blocked in browser settings" : desktop === "unsupported" ? "Unavailable in this browser" : desktop === "on" ? "Enabled for this browser" : "Get alerts outside the workspace"}</small></span></div>
-          <button type="button" disabled={desktop === "blocked" || desktop === "unsupported"} aria-pressed={desktop === "on"} onClick={() => void toggleDesktop().catch(() => setWriteError("Desktop alert could not be enabled."))}>{desktop === "on" ? "Turn off" : "Enable"}</button>
-          {desktop === "on" && <button type="button" onClick={() => void announceDesktop({ id: "test" }, true).catch(() => setWriteError("Could not display the desktop alert."))}>Test alert</button>}
+          <button type="button" disabled={testingDesktop || desktop === "blocked" || desktop === "unsupported"} aria-pressed={desktop === "on"} onClick={() => void toggleDesktop().catch((failure) => setWriteError("Desktop alert could not be enabled: " + failure.message))}>{desktop === "on" ? "Turn off" : "Enable"}</button>
+          {desktop === "on" && <button type="button" disabled={testingDesktop} onClick={() => void testDesktopAlert().catch(() => {})}>{testingDesktop ? "Testing…" : "Test alert"}</button>}
         </div>
+        {desktopFeedback && <p role="status" className={styles.desktopFeedback}>{desktopFeedback}</p>}
         <div className={styles.segment}>
           <button aria-pressed={!important} onClick={() => setImportant(false)}>All activity</button>
           <button aria-pressed={important} onClick={() => setImportant(true)}>Important</button>
