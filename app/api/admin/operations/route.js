@@ -1,3 +1,5 @@
+import { KpiError, getWorkFile, kpiView, rateWork, submitWork } from "../../../operations/kpi-store.mjs";
+import { canSubmitWork, deliveryUpdate } from "../../../operations/kpis.mjs";
 import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
 import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients, mealManagementFeedback } from "../../../operations/feedback.mjs";
 import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
@@ -364,6 +366,14 @@ async function mutate(request, actor) {
       check(saved.matchedCount, "Request administrator approval before changing your username.");
       break;
     }
+    case "rateWork":
+      await rateWork(actor, ops, projectScope(actor), input, today);
+      break;
+    case "setDesignation":
+      check(access.people && key() !== id);
+      check(designations.includes(input.designation), "Select an employee role.", 400);
+      await update(users, { _id: key(), workspaceAccount: true, isActive: true }, { designation: input.designation });
+      break;
     case "setEmployeeId": {
       check(access.accounts);
       const number = field(input.employeeId, 40);
@@ -601,9 +611,11 @@ async function mutate(request, actor) {
       {
         const department = field(input.department, 120);
         const designation = field(input.designation, 120);
+        check(canSubmitWork(designation) === canSubmitWork(actor.profile.designation),
+          "Only HR or an administrator can change creative upload eligibility.");
         check(departments.includes(department) || department === actor.profile.department, "Select a department.", 400);
         check(designations.includes(designation) || designation === actor.profile.designation, "Select an employee role.", 400);
-        const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true },
+        const saved = await users.updateOne({ _id: id, workspaceAccount: true, isActive: true, designation: actor.profile.designation },
           { $set: { name: field(input.name, 120), department, designation, joined: date(input.joined), employeeId: employeeId(actor.profile), phone: input.phone.trim(), address: input.address.trim(), emergencyContact: input.emergencyContact.trim(), updatedAt: now, updatedBy: id },
             $unset: { "detailReview.profile": "" } });
         check(saved.matchedCount, "Your profile could not be updated.");
@@ -880,7 +892,7 @@ async function mutate(request, actor) {
           const project = await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }, { session });
           check(project);
           check(taskTransition(task.status, input.status, taskReviewer(task, project, actor), assigneeIds(task).includes(id)));
-          const changes = { status: input.status, updatedAt: now, updatedBy: id };
+          const changes = { status: input.status, updatedAt: now, updatedBy: id, ...deliveryUpdate(task, input.status, today) };
           const revision = input.status === "Changes Requested" ? { note: field(input.reason, 2000), by: id, byName: actor.name, date: now } : null;
           const result = await ops.tasks.updateOne({ _id: task._id, status: task.status }, {
             $set: changes,
@@ -1120,6 +1132,9 @@ async function handle(request, write) {
   try {
     const actor = await context(request);
     if (write) {
+      if (new URL(request.url).searchParams.has("submitWork")) {
+        return await submitWork(request, actor, collections(actor.db), projectScope(actor));
+      }
       const response = await mutate(request, actor);
       if (response) return response;
       return Response.json({ ok: true });
@@ -1127,7 +1142,9 @@ async function handle(request, write) {
     const query = new URL(request.url).searchParams;
     const ops = collections(actor.db);
     let result;
-    if (query.has("pushKey")) result = { publicKey: (await pushKeys(actor.db)).publicKey };
+    if (query.has("kpiFile")) return await getWorkFile(actor, ops, projectScope(actor), query, request.headers.get("range"));
+    if (query.has("kpis")) result = await kpiView(actor, ops, projectScope(actor), query, dhakaDate(new Date()));
+    else if (query.has("pushKey")) result = { publicKey: (await pushKeys(actor.db)).publicKey };
     else if (query.has("messagesUnread")) result = await messageUnread(actor, ops);
     else if (query.has("searchTasks")) {
       const pattern = taskSearchPattern(query.get("searchTasks"));
@@ -1165,7 +1182,7 @@ async function handle(request, write) {
   } catch (error) {
     if (duplicateUsername(error)) return Response.json({ message: "That username is already taken. Choose another." }, { status: 409 });
     if (error.code === 11000) return Response.json({ message: "This record already exists." }, { status: 409 });
-    if (error instanceof RequestError || error instanceof AttendanceCorrectionError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof KpiError || error instanceof RequestError || error instanceof AttendanceCorrectionError) return Response.json({ message: error.message }, { status: error.status });
     console.error("Workspace operation failed", error.name);
     return Response.json({ message: "The workspace is temporarily unavailable." }, { status: 503 });
   }

@@ -1,6 +1,6 @@
 import { splitThread } from "./messaging.mjs";
 
-const publicTabs = ["Home", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "Rating"];
+const publicTabs = ["Home", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "KPIs", "Rating"];
 
 export function workspaceTabs(access = {}) {
   return [...publicTabs, ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];

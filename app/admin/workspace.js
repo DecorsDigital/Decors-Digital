@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
 import HomeTasks from "./home-tasks";
+import KpiPanel from "./kpi-panel";
+import { canSubmitWork } from "../operations/kpis.mjs";
 import { disableWorkspacePush } from "./push-client.mjs";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
@@ -36,6 +38,7 @@ const descriptions = {
   Settings: "Set workplace rules for attendance.",
   Announcements: "Read office notices and announcements.",
   Requisition: "Submit supply and service requests or review employee needs.",
+  KPIs: "Review monthly work quality and on-time delivery.",
   Rating: "Share anonymous workplace feedback.",
   Meals: "View the weekly menu and share daily meal feedback.",
   Profile: "Review your employment details and update your contact information.",
@@ -643,6 +646,7 @@ export default function Workspace() {
           </>} /></Panel>
         </>}
         {tab === "Meals" && <Meals today={data.today} canManage={Boolean(access.manageMeals)} canRate={!access.accounts} submit={submit} busy={busy} />}
+        {tab === "KPIs" && <KpiPanel today={today} me={me} peopleAccess={access.people} />}
         {tab === "Rating" && <Ratings data={more?.tab === tab ? more.value : null} admin={access.accounts} submit={submit} busy={busy} openMeals={() => setTab("Meals")} refresh={() => refreshMore("Rating").catch(() => {})} />}
         {tab === "Projects" && <section className={styles.projectWorkspace} aria-label="Project management">
           <header className={styles.projectTop}>
@@ -907,6 +911,12 @@ export default function Workspace() {
           </>} /></Panel>
           <Panel title="Employee directory"><Rows items={people.filter((person) => person.registrationStatus !== "pending")} empty="No employee accounts yet." render={(person) => <>
             <div className={styles.row}><strong>{person.name}{person.employeeId && " · " + person.employeeId}</strong><span className={styles.status}>{roleNames[person.workspaceRole]}</span></div>
+            {access.people && person.isActive && person._id !== me.id && <Expandable title="Change employee role">
+              <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save employee role">
+                <Field key={person.designation} name="designation" label="Employee role" options={designations} defaultValue={person.designation} />
+              </Form>
+              <p>Only designers and video editors can submit work. This does not change other workspace permissions.</p>
+            </Expandable>}
             {access.accounts && person.isActive && <Expandable title="Update employee ID"><Form action="setEmployeeId" keepValues submit={(values) => submit({ ...values, user: person._id })} label="Save employee ID">
               <Field name="employeeId" label="Employee ID" defaultValue={person.employeeId} pattern="[A-Za-z0-9][A-Za-z0-9-]*" maxLength={40} />
             </Form></Expandable>}
@@ -943,10 +953,10 @@ export default function Workspace() {
               {[["Employee ID", me.employeeId], ["Name", me.name], ["Work email", me.email], ["Employee role", me.designation], ["Department", me.department], ["Joining date", me.joined], ["Contact number", me.phone], ["Address", me.address], ["Emergency contact", me.emergencyContact]].map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
             </dl>
-            <p>You can update these profile details directly. Your sign-in email, employee ID, and workspace permissions are managed separately.</p>
+            <p>You can update these profile details directly. Ask HR to change your access to creative work submissions. Your sign-in email, employee ID, and workspace permissions are managed separately.</p>
               <Form action="updateProfile" submit={submit} label="Save profile details" keepValues>
                 <Field name="name" label="Full name" maxLength={120} defaultValue={me.name} />
-                <Field name="designation" label="Employee role" options={[...new Set([...designations, me.designation].filter(Boolean))]} defaultValue={me.designation} />
+                <Field name="designation" label="Employee role" options={[...new Set([...designations.filter((title) => canSubmitWork(title) === canSubmitWork(me.designation)), me.designation].filter(Boolean))]} defaultValue={me.designation} />
                 <Field name="department" label="Department" options={[...new Set([...departments, me.department].filter(Boolean))]} defaultValue={me.department} />
                 <Field name="joined" label="Joining date" type="date" defaultValue={me.joined} />
                 <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />

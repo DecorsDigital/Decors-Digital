@@ -21,6 +21,7 @@ const icons = {
   Plus: "M12 5v14 M5 12h14",
   Announcements: "M4 10v4h4l9 4V6L8 10H4z M8 14l2 5 M20 9l1-1 M20 15l1 1",
   Requisition: "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h4",
+  KPIs: "M3 4v17h18 M7 16l4-5 4 2 6-8 M15 5h6v6",
   Rating: "M12 3l2.7 5.6 6.3.8-4.6 4.5 1.1 6.3-5.5-3-5.5 3 1.1-6.3L3 9.4l6.3-.8L12 3z",
   Delete: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7",
   Mail: "M3 5h18v14H3z M3 6l9 7 9-7",
