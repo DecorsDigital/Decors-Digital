@@ -3,6 +3,33 @@ import { withDeadline } from "./desktop-alerts.mjs";
 const endpoint = "/api/admin/operations/";
 const workerUrl = "/decors-notifications.js?v=2";
 const timeout = 10000;
+
+// A sign-out disconnects the physical subscription, not this account's preference.
+// A different user on a shared browser must never inherit another person's opt-in.
+export function desktopPreference(userId, value) {
+  const key = "decors-desktop-notifications:" + userId;
+  try {
+    const storage = window.localStorage;
+    if (value !== undefined) storage.setItem(key, value ? "on" : "off");
+    let current = storage.getItem(key);
+    if (!current && storage.getItem("decors-desktop-notifications") === "on") {
+      const owner = storage.getItem("decors-push-owner");
+      if (owner === userId) {
+        current = "on";
+        storage.setItem(key, current);
+      }
+      if (!owner || owner === userId) storage.removeItem("decors-desktop-notifications");
+    }
+    return current === "on";
+  } catch { return Boolean(value); }
+}
+
+export function readPreference(key, fallback = "") {
+  try { return window.localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+export function writePreference(key, value) {
+  try { window.localStorage.setItem(key, value); return true; } catch { return false; }
+}
 let registrationPromise;
 let publicKeyPromise;
 

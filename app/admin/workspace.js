@@ -5,7 +5,6 @@ import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTask
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
 import HomeTasks from "./home-tasks";
 import KpiPanel from "./kpi-panel";
-import { canSubmitWork } from "../operations/kpis.mjs";
 import { disableWorkspacePush } from "./push-client.mjs";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
@@ -13,7 +12,12 @@ import { firstAttendanceCorrectionDay, payrollTransition, datedRequestTypes, req
 import { Brand, ConfirmationDialog, Icon, WorkspaceLoader } from "./workspace-ui";
 import { WorkspaceInbox, Conversation, TaskWindow, PdfPreview } from "./workspace-panels";
 import { usernameHelp, usernamePattern } from "../operations/username.mjs";
-import { departments, designations } from "../operations/employee.mjs";
+import { staffDepartments, staffTitles } from "../operations/employee.mjs";
+import { Panel, Form, Field, Expandable, Rows } from "./workspace-forms";
+import DepartmentFields from "./department-fields";
+import PeoplePanel, { ProposedChanges } from "./people-panel";
+import LinkedText from "./linked-text";
+import Requisitions from "./requisitions";
 import AttendanceMap from "./attendance-map";
 import AttendanceCorrectionReview, { AttendanceCorrectionResult } from "./attendance-correction";
 import { Meals, Ratings } from "./feedback-panels";
@@ -41,45 +45,9 @@ const descriptions = {
   KPIs: "Review monthly work quality and on-time delivery.",
   Rating: "Share anonymous workplace feedback.",
   Meals: "View the weekly menu and share daily meal feedback.",
-  Profile: "Review your employment details and update your contact information.",
+  Profile: "Review your employee details and request changes.",
 };
 const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "office-operator": "Office Operator", employee: "Employee" };
-
-function Field({ name, label, options, multiple, type = "text", required = true, ...props }) {
-  return <label>{label}{options ? <select name={name} aria-label={label} required={required} multiple={multiple} defaultValue={props.defaultValue ?? (multiple ? [] : "")}>
-    {!multiple && !options.some((option) => Array.isArray(option) && option[0] === "") && <option value="">Select {label.toLowerCase()}</option>}
-    {options.map((option) => {
-      const [value, text] = Array.isArray(option) ? option : [option, option];
-      return <option key={value} value={value}>{text}</option>;
-    })}
-  </select> : <input name={name} aria-label={label} type={type} required={required} {...props} />}</label>;
-}
-
-function Panel({ title, children }) {
-  return <section className={styles.panel}><header className={styles.panelHeading}><h2>{title}</h2></header><div className={styles.panelBody}>{children}</div></section>;
-}
-
-function Expandable({ title, children }) {
-  return <details className={styles.expandable}><summary>{title}</summary><div>{children}</div></details>;
-}
-
-function Form({ action, submit, children, label, keepValues = false, preview = false, className = styles.form }) {
-  return <form className={className} onSubmit={async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const values = Object.fromEntries(data);
-    if (preview && event.nativeEvent.submitter?.value === "preview") values.preview = true;
-    if (["project", "updateProject"].includes(action)) values.members = data.getAll("members");
-    if (["task", "updateTask"].includes(action)) values.assignees = data.getAll("assignees");
-    if (action === "attendancePolicy") values.workingDays = data.getAll("workingDays");
-    if (await submit({ ...values, action }, form) && !keepValues) form.reset();
-  }}>{children}{preview && <button type="submit" value="preview"><Icon name="Preview" /> Preview PDF</button>}<button type="submit" className={styles.primary}>{label}</button></form>;
-}
-
-function Rows({ items, empty, render }) {
-  return items.length ? <ul className={styles.rows}>{items.map((item) => <li key={item._id}>{render(item)}</li>)}</ul> : <p className={styles.muted}>{empty}</p>;
-}
 
 export default function Workspace() {
   const [data, setData] = useState(null);
@@ -88,6 +56,7 @@ export default function Workspace() {
   const attendanceVersion = useRef(0);
   const [pdfPreview, setPdfPreview] = useState(null);
   const [more, setMore] = useState(null);
+  const [peopleView, setPeopleView] = useState("directory");
   const [requestType, setRequestType] = useState("");
   const [reportMode, setReportMode] = useState("month");
   const [messageState, setMessageState] = useState({ count: 0, conversations: {}, directContacts: [] });
@@ -261,6 +230,7 @@ export default function Workspace() {
   }
 
   function setTab(next) {
+    if (next !== "People") setPeopleView("directory");
     if (next === "Overview") next = "Home";
     if (next === tab || (data && !workspaceTabs(data.access).includes(next))) return;
     if (tab === "Projects") { setOpenedTask(""); setEditTask(false); }
@@ -319,6 +289,9 @@ export default function Workspace() {
       const task = taskId && data?.tasks.find((entry) => entry._id === taskId);
       if (task) { openProjectTarget(task.project, task._id); return; }
       setThread(item.subject || "team");
+    }
+    if (item.tab === "People") {
+      setPeopleView(item.id?.startsWith("details:") && data?.access.accounts ? "reviews" : item.id?.startsWith("reg:") ? "registrations" : "directory");
     }
     setTab(item.tab);
     if (item.tab === "Attendance") setAttendancePerson(item.subject || "");
@@ -382,7 +355,7 @@ export default function Workspace() {
           }
         }
         await load().catch(() => {});
-        setNotice(input.action === "deleteProject" ? "Project deleted." : input.action === "deleteTask" ? "Task deleted." : input.action === "emailPayslip" ? "Salary invoice email sent." : input.action === "requestDetailsReview" ? "Review requested." : "Saved.");
+        setNotice(input.action === "deleteProject" ? "Project deleted." : input.action === "deleteTask" ? "Task deleted." : input.action === "emailPayslip" ? "Salary invoice email sent." : ["updateProfile", "requestDetailsReview"].includes(input.action) ? "Request sent for administrator approval." : "Saved.");
       }
       notifyWorkspaceChanged();
       return true;
@@ -417,7 +390,6 @@ export default function Workspace() {
   const { me, access, today, attendance, requests, clients, projects, tasks, people, payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, officeNetwork, ownBankDetails, bankProfiles = [] } = data;
   const banking = new Map(bankProfiles.map((item) => [item._id, item]));
   const selectedBank = banking.get(payrollEmployee);
-  const pendingDetails = access.accounts ? people.flatMap((person) => ["username", "bank"].filter((section) => person.detailReview?.[section]?.status === "Pending").map((section) => ({ person, section, review: person.detailReview[section] }))) : [];
   const activePeople = people.filter((person) => person.isActive);
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || projects.find((project) => project.manager === id)?.managerName || (id === "admin" ? "Administrator" : "Team member");
@@ -620,13 +592,7 @@ export default function Workspace() {
           <Panel title="New requisition"><Form action="request" submit={(values) => submit({ ...values, type: "Requisition" })} label="Send to HR">
             <label>What do you need?<textarea name="detail" required maxLength={2000} rows={4} /></label>
           </Form></Panel>
-          <Panel title={access.people ? "Requisitions for review" : "My requisitions"}><Rows items={requests.filter((item) => item.type === "Requisition")} empty="No requisitions yet." render={(item) => <>
-            <div className={styles.row}><strong>{personName(item.user)}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
-            <p>{item.detail}</p>{item.decision && <p>{item.decision}</p>}
-            {access.people && item.status === "Pending" && item.user !== me.id && <Form action="decideRequest" submit={(values) => submit({ ...values, id: item._id })} label="Save decision">
-              <Field name="status" label="Decision" options={["Approved", "Rejected"]} /><Field name="detail" label="Review comment (optional)" required={false} maxLength={1000} />
-            </Form>}
-          </>} /></Panel>
+          <Requisitions {...{ access, me, submit, busy, personName }} />
         </>}
         {tab === "Announcements" && <>
           {access.accounts && <Panel title="New announcement"><Form action="publishAnnouncement" label="Publish and email employees" className={styles.settingsForm} submit={(values, form) => {
@@ -884,85 +850,30 @@ export default function Workspace() {
           </nav>
           <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} onRead={refreshMessageBadge} />
         </section>}
-        {tab === "People" && access.accounts && <Panel title="Employee detail change requests">
-          <Rows items={pendingDetails.map((item) => ({ ...item, _id: item.person._id + ":" + item.section }))} empty="No change requests awaiting review." render={({ person, section, review }) => <>
-            <strong>{person.name} · {section === "bank" ? "Banking details" : "Username"}</strong>
-            <p>{review.reason}</p>
-            <div className={styles.actions}>{["Approved", "Declined"].map((decision) => <button key={decision} className={decision === "Declined" ? styles.danger : styles.primary}
-              onClick={() => submit({ action: "decideDetailsReview", id: person._id, section, decision, requestedAt: review.requestedAt })}>{decision === "Approved" ? "Approve one edit" : "Decline request"}</button>)}</div>
-          </>} />
-        </Panel>}
-        {tab === "People" && <>
-          {access.accounts && <Expandable title="Create workspace account"><Form action="createAccount" submit={submit} label="Create account">
-            <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
-            <Field name="designation" label="Employee role" options={designations} /><Field name="department" label="Department" options={departments} /><Field name="joined" label="Joining date" type="date" />
-            <Field name="role" label="Role" options={Object.entries(roleNames).filter(([role]) => role !== "admin")} />
-            <Field name="password" label="Initial password" type="password" minLength={12} maxLength={72} autoComplete="new-password" />
-          </Form></Expandable>}
-          <Panel title="Pending registrations"><Rows items={people.filter((person) => person.registrationStatus === "pending")} empty="No registrations waiting for review." render={(person) => <>
-            <div className={styles.row}><strong>{person.name}</strong><span className={styles.status} data-status="Pending">Pending review</span></div>
-            <p>{person.email} · {person.designation} · {person.department}</p>
-            <p>{person.phone} · Joining {person.joined} · {person.emailVerifiedAt ? "Email confirmed" : "Awaiting email confirmation"}</p>
-            <details><summary>Contact details</summary><p>{person.address || "No address provided"}</p><p>{person.emergencyContact || "No emergency contact provided"}</p></details>
-            <Form action="reviewRegistration" label="Save decision" submit={(values) => submit({ ...values, id: person._id, verified: values.verified === "on" })}>
-              <Field name="decision" label="Decision" options={[["approved", "Approve employee"], ["declined", "Decline registration"]]} />
-              <label className={styles.checkbox}><input type="checkbox" name="verified" /> I verified this employee’s identity and work email ownership.</label>
-            </Form>
-          </>} /></Panel>
-          <Panel title="Employee directory"><Rows items={people.filter((person) => person.registrationStatus !== "pending")} empty="No employee accounts yet." render={(person) => <>
-            <div className={styles.row}><strong>{person.name}{person.employeeId && " · " + person.employeeId}</strong><span className={styles.status}>{roleNames[person.workspaceRole]}</span></div>
-            {access.people && person.isActive && person._id !== me.id && <Expandable title="Change employee role">
-              <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save employee role">
-                <Field key={person.designation} name="designation" label="Employee role" options={designations} defaultValue={person.designation} />
-              </Form>
-              <p>Only designers and video editors can submit work. This does not change other workspace permissions.</p>
-            </Expandable>}
-            {access.accounts && person.isActive && <Expandable title="Update employee ID"><Form action="setEmployeeId" keepValues submit={(values) => submit({ ...values, user: person._id })} label="Save employee ID">
-              <Field name="employeeId" label="Employee ID" defaultValue={person.employeeId} pattern="[A-Za-z0-9][A-Za-z0-9-]*" maxLength={40} />
-            </Form></Expandable>}
-            <p>{person.designation} · {person.department} · {person.email} · {person.joined}</p>
-            {person.registrationStatus === "declined" && <p>Registration declined</p>}
-            {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
-            {access.accounts && person.registrationStatus !== "declined" && <div className={styles.actions}>
-              <button onClick={() => submit({ action: "setAccountActive", id: person._id, active: !person.isActive })}>{person.isActive ? "Deactivate" : "Reactivate"}</button>
-              {((person.isActive && person.workspaceRole === "employee") || person.workspaceRole === "office-operator") && <button type="button"
-                onClick={() => {
-                  const enabled = person.workspaceRole !== "office-operator";
-                  confirmAction(enabled ? "Assign Office Operator?" : "Revoke Office Operator?",
-                    enabled ? person.name + " will be able to publish weekly meal menus and review anonymous meal feedback. Other administrative permissions remain restricted." : person.name + " will return to the Employee role and lose meal management access.",
-                    enabled ? "Assign role" : "Revoke role", () => submit({ action: "setOfficeOperator", id: person._id, enabled }));
-                }}><Icon name="Meals" />{person.workspaceRole === "office-operator" ? "Revoke Office Operator" : "Assign Office Operator"}</button>}
-              {person.isActive && !person.emailVerifiedAt && <button onClick={() => confirmAction("Mark email verified?", "Confirm you independently verified this employee’s work email.", "Mark verified", () => submit({ action: "verifyEmail", id: person._id }))}>Mark email verified</button>}
-              {person.emailVerifiedAt && <span>Work email verified</span>}
-            </div>}
-          </>} /></Panel>
-        </>}
+        {tab === "People" && access.people && <PeoplePanel view={peopleView} setView={setPeopleView} {...{ people, access, me, submit, confirmAction, busy }} />}
         {tab === "Profile" && <>
-          <Panel title="Username">
-            <p>Current username: <strong>{me.username || "Not set"}</strong>. You can also sign in with your work email.</p>
-            <DetailsReview section="username" review={me.detailReview?.username} submit={submit}>
-            <Form action="updateUsername" submit={submit} label="Save username" keepValues>
-              <Field key={me.username} name="username" label="New username" defaultValue={me.username?.includes("@") ? "" : me.username}
-                maxLength={30} pattern={usernamePattern} autoComplete="username" autoCapitalize="none" spellCheck={false} aria-describedby="change-username-help" />
-            </Form>
-            <p id="change-username-help">{usernameHelp}</p>
-            </DetailsReview>
-          </Panel>
           <Panel title="My profile">
             <dl className={styles.profileDetails}>
-              {[["Employee ID", me.employeeId], ["Name", me.name], ["Work email", me.email], ["Employee role", me.designation], ["Department", me.department], ["Joining date", me.joined], ["Contact number", me.phone], ["Address", me.address], ["Emergency contact", me.emergencyContact]].map(([label, value]) =>
+              {[["Employee ID", me.employeeId], ["Name", me.name], ["Work email", me.email], ["Employee roles", staffTitles(me)], ["Departments", staffDepartments(me).join(", ")], ["Joining date", me.joined], ["Contact number", me.phone], ["Address", me.address], ["Emergency contact", me.emergencyContact]].map(([label, value]) =>
                 <div key={label}><dt>{label}</dt><dd>{value || "Not provided"}</dd></div>)}
             </dl>
-            <p>You can update these profile details directly. Ask HR to change your access to creative work submissions. Your sign-in email, employee ID, and workspace permissions are managed separately.</p>
-              <Form action="updateProfile" submit={submit} label="Save profile details" keepValues>
+            <p>Changes need administrator approval. Your sign-in email, employee ID and workspace permissions are managed separately.</p>
+            <ChangeRequest key={"profile:" + me.detailReview?.profile?.reviewedAt} section="profile" me={me} submit={submit}>
                 <Field name="name" label="Full name" maxLength={120} defaultValue={me.name} />
-                <Field name="designation" label="Employee role" options={[...new Set([...designations.filter((title) => canSubmitWork(title) === canSubmitWork(me.designation)), me.designation].filter(Boolean))]} defaultValue={me.designation} />
-                <Field name="department" label="Department" options={[...new Set([...departments, me.department].filter(Boolean))]} defaultValue={me.department} />
+                <DepartmentFields person={me} />
                 <Field name="joined" label="Joining date" type="date" defaultValue={me.joined} />
                 <Field name="phone" label="Phone number" type="tel" maxLength={40} defaultValue={me.phone} />
                 <Field name="address" label="Address" maxLength={300} defaultValue={me.address} required={false} />
                 <Field name="emergencyContact" label="Emergency contact" maxLength={300} defaultValue={me.emergencyContact} required={false} />
-              </Form>
+            </ChangeRequest>
+          </Panel>
+          <Panel title="Username">
+            <p>Current username: <strong>{me.username || "Not set"}</strong>. You can also sign in with your work email.</p>
+            <ChangeRequest key={"username:" + me.username} section="username" me={me} submit={submit}>
+              <Field key={me.username} name="username" label="New username"
+                maxLength={30} pattern={usernamePattern} autoComplete="username" autoCapitalize="none" spellCheck={false} aria-describedby="change-username-help" />
+              <p id="change-username-help">{usernameHelp}</p>
+            </ChangeRequest>
           </Panel>
           <Panel title="Payroll banking details">
             {ownBankDetails && <dl className={styles.profileDetails}>
@@ -1083,6 +994,28 @@ function TaskForm({ project, projectMembers, task, submit }) {
     <Field name="deadline" label="Due date" type="date" defaultValue={task?.deadline} />
     <Field name="estimate" label="Estimated hours (optional)" type="number" min="0.02" max="1000" step="0.01" required={false} defaultValue={task?.estimate ? (task.estimate / 60).toFixed(2) : ""} />
   </Form>;
+}
+
+function ChangeRequest({ section, me, submit, children }) {
+  const review = me.detailReview?.[section];
+  const login = section === "username";
+  const legacy = login && review?.status === "Approved" && !review.applied;
+  const title = login ? "Request username change" : "Request profile change";
+  if (review?.status === "Pending") return <>
+    <p role="status">Awaiting administrator approval. Your current {login ? "username still works" : "profile is unchanged"}.</p>
+    <ProposedChanges review={review} person={me} />
+  </>;
+  return <>
+    {review?.status === "Declined" && <p>Your last request was declined. You can submit another request.</p>}
+    {review?.applied && <p role="status">{login ? "Username approved. Use the new username the next time you sign in." : "Your approved changes are now in your profile."}</p>}
+    <Expandable title={legacy ? "Change username" : title}>
+      <Form action={legacy ? "updateUsername" : "requestDetailsReview"} label={legacy ? "Save approved username" : "Send for approval"}
+        submit={(values) => submit({ ...values, section })}>
+        {children}
+        {!legacy && <Field name="reason" label="Reason for the change" maxLength={300} />}
+      </Form>
+    </Expandable>
+  </>;
 }
 
 function DetailsReview({ section, review, submit, firstSave = false, children }) {

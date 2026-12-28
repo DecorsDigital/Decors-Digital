@@ -5,7 +5,9 @@ import { attachmentPreviewType } from "./attachment-preview.mjs";
 
 export const uploadLimit = 40 * 1024 * 1024;
 export const fileLimit = 3;
-export const canSubmitWork = (designation) =>
+export const canSubmitWork = (designation, secondTitle) =>
+  isCreativeTitle(designation) || isCreativeTitle(secondTitle);
+const isCreativeTitle = (designation) =>
   /^(?:graphics? designer|designer|video editor)$/i.test(String(designation || "").trim());
 
 export function workFileType(name, bytes) {

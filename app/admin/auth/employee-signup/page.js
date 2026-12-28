@@ -1,7 +1,7 @@
 "use client";
 
 import { usernameHelp, usernamePattern } from "../../../operations/username.mjs";
-import { departments, designations } from "../../../operations/employee.mjs";
+import DepartmentFields from "../../department-fields";
 import { useEffect, useRef, useState } from "react";
 import { Brand, useAuthTheme } from "../../workspace-ui";
 import { countryCodes, strongPassword } from "../../../operations/activity.mjs";
@@ -21,7 +21,7 @@ const initial = {
 export default function EmployeeSignup() {
   const theme = useAuthTheme();
   const [step, setStep] = useState(0);
-  const [values, setValues] = useState(initial);
+  const [values, setValues] = useState({ ...initial, additionalDesignation: "", extraDepartments: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -162,10 +162,9 @@ export default function EmployeeSignup() {
               </div>
             </>}
             {step === 1 && <>
-              <div className={styles.pair}>
-                <label>Employee role<select {...bind("designation")} required><option value="">Select a role</option>{designations.map((role) => <option key={role}>{role}</option>)}</select></label>
-                <label>Department<select {...bind("department")} required><option value="">Select a department</option>{departments.map((department) => <option key={department}>{department}</option>)}</select></label>
-              </div>
+              <DepartmentFields values={values} onChange={(delta) => {
+                setValues((old) => ({ ...old, ...delta })); setError("");
+              }} />
               {field("joined", "Joining date", { type: "date", required: true })}
               <details className={styles.optional} open={values.address || values.emergencyContact ? true : undefined}>
                 <summary>Additional contact details <span>Optional</span></summary>

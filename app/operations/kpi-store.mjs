@@ -43,7 +43,7 @@ export async function kpiView(actor, ops, scope, query, today) {
   const subject = query.get("employee") || actor.id;
   const mine = subject === actor.id;
   requireKpi(mine || actor.access.people, "You can only view your own report.", 403);
-  const eligible = mine && canSubmitWork(actor.profile.designation);
+  const eligible = mine && canSubmitWork(actor.profile.designation, actor.profile.additionalDesignation);
   const directory = actor.access.people ? await actor.users.find({ workspaceAccount: true, registrationStatus: { $nin: ["pending", "declined"] } },
     { projection: { name: 1, designation: 1 } }).sort({ name: 1 }).toArray() : [];
   requireKpi(mine || directory.some((p) => p._id === subject), "Employee unavailable.", 404);
@@ -113,7 +113,7 @@ export async function rateWork(actor, ops, scope, input, today) {
 }
 
 export async function submitWork(request, actor, ops, scope) {
-  requireKpi(canSubmitWork(actor.profile.designation), "Only designers and video editors can submit work.", 403);
+  requireKpi(canSubmitWork(actor.profile.designation, actor.profile.additionalDesignation), "Only designers and video editors can submit work.", 403);
   requireKpi(request.headers.get("sec-fetch-site") !== "cross-site", "Invalid request.", 403);
   requireKpi(request.headers.get("content-type")?.startsWith("multipart/form-data;") && request.headers.get("x-work-upload") === "1",
     "Choose a file to submit.", 415);

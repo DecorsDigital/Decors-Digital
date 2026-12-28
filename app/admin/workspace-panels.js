@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./workspace-ui";
 import { showDesktopAlert, withDeadline } from "./desktop-alerts.mjs";
-import { prepareWorkspacePush, enableWorkspacePush, testWorkspacePush, disableWorkspacePush } from "./push-client.mjs";
+import LinkedText from "./linked-text";
+import staff from "./staff.module.css";
+import { tones, preferredTone, playAlert } from "./notification-sound.mjs";
+import { desktopPreference, readPreference, writePreference, prepareWorkspacePush, enableWorkspacePush, testWorkspacePush, disableWorkspacePush } from "./push-client.mjs";
 import { notifyWorkspaceChanged, useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
 
@@ -67,6 +70,7 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
   }, [open]);
 
   const [sound, setSound] = useState(false);
+  const [tone, setTone] = useState(() => preferredTone(userId).id);
   const audio = useRef(null);
   const unlockAudio = useCallback(async () => {
     const Audio = window.AudioContext || window.webkitAudioContext;
@@ -75,7 +79,7 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     if (audio.current.state !== "running") await audio.current.resume();
     return audio.current;
   }, []);
-  const playSound = useCallback(async () => {
+  const playSound = useCallback(async (choice = tone) => {
     const context = audio.current;
     if (!context || context.state === "closed") return;
     if (context.state !== "running") {
@@ -83,23 +87,15 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
       catch { return; }
     }
     if (context.state !== "running") return;
-    // A distinctive three-note chime, with a brief harmonic layer.
-    [523.25, 783.99, 1046.5].forEach((frequency, index) => {
-      const when = context.currentTime + index * 0.145;
-      const gain = context.createGain();
-      gain.gain.setValueAtTime(0.001, when);
-      gain.gain.exponentialRampToValueAtTime(0.24, when + 0.018);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + 0.25);
-      gain.connect(context.destination);
-      const tone = context.createOscillator();
-      tone.type = "triangle";
-      tone.frequency.value = frequency;
-      tone.connect(gain);
-      tone.start(when);
-      tone.stop(when + 0.26);
-      tone.onended = () => { tone.disconnect(); gain.disconnect(); };
-    });
-  }, []);
+    playAlert(context, preferredTone(userId, choice));
+  }, [tone, userId]);
+  async function previewTone(choice) {
+    setWriteError("");
+    try {
+      await withDeadline(unlockAudio(), 1500, "Click Test to allow audio.");
+      await playSound(choice);
+    } catch (error) { setWriteError("Could not play sound. " + error.message); }
+  }
   const [desktop, setDesktop] = useState("unsupported");
   const [desktopFeedback, setDesktopFeedback] = useState("");
   const [testingDesktop, setTestingDesktop] = useState(false);
@@ -137,7 +133,7 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     const options = { body, icon: "/assets/images/logos/decors-os.webp", tag: test ? "decors-notification-test" : "decors:" + item.id, silent: false, data: { id: item.id } };
     const getRegistration = async () => {
       if (!("serviceWorker" in navigator)) throw new Error("Persistent notifications are unsupported.");
-      if (!registration.current) registration.current = navigator.serviceWorker.register("/decors-notifications.js", { scope: "/admin/" });
+      if (!registration.current) registration.current = navigator.serviceWorker.register("/decors-notifications.js?v=2", { scope: "/admin/" });
       const reg = await registration.current;
       return reg.active ? reg : await navigator.serviceWorker.ready;
     };
@@ -180,41 +176,50 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     setDesktopFeedback("");
     if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
     if (desktopEnabled.current) {
-      localStorage.setItem("decors-desktop-notifications", "off"); desktopEnabled.current = false; desktopPending.current.clear(); pushWait.current.clear(); setDesktop("off");
+      desktopPreference(userId, false); desktopEnabled.current = false; desktopPending.current.clear(); pushWait.current.clear(); setDesktop("off");
       pushEndpoint.current = ""; setPushStatus("off");
       await disableWorkspacePush();
       return;
     }
     const permission = await Notification.requestPermission();
     if (permission !== "granted") { setDesktop(permission === "denied" ? "blocked" : "off"); return; }
-    localStorage.setItem("decors-desktop-notifications", "on");
+    desktopPreference(userId, true);
     desktopEnabled.current = true; setDesktop("on");
     await testDesktopAlert();
   }
   useEffect(() => {
-    const update = () => {
+    const sync = () => {
       if (!("Notification" in window) || !window.isSecureContext) { setDesktop("unsupported"); return; }
-      desktopEnabled.current = Notification.permission === "granted" && localStorage.getItem("decors-desktop-notifications") === "on";
-      setDesktop(Notification.permission === "denied" ? "blocked" : desktopEnabled.current ? "on" : "off");
+      const enabled = Notification.permission === "granted" && desktopPreference(userId);
+      desktopEnabled.current = enabled;
+      setDesktop(Notification.permission === "denied" ? "blocked" : enabled ? "on" : "off");
+      if (enabled) {
+        // Sign-out removes the device subscription. Rebind after login or a network
+        // interruption without re-prompting for permission or firing a test alert.
+        if (!pushEndpoint.current && !pushEnrollment.current && navigator.onLine !== false) void enrollPush();
+      } else {
+        pushEndpoint.current = "";
+        setPushStatus("off");
+        const owner = readPreference("decors-push-owner");
+        if (owner && (owner !== userId || Notification.permission !== "granted")) void disableWorkspacePush();
+      }
     };
-    update();
     prepareWorkspacePush();
-    let previousOwner;
-    try { previousOwner = localStorage.getItem("decors-push-owner"); } catch {}
-    if (desktopEnabled.current) void enrollPush();
-    else if (previousOwner && previousOwner !== userId) void disableWorkspacePush();
-    window.addEventListener("focus", update);
-    window.addEventListener("storage", update);
-    return () => { window.removeEventListener("focus", update); window.removeEventListener("storage", update); };
+    sync();
+    const events = ["focus", "online", "storage"];
+    events.forEach((name) => window.addEventListener(name, sync));
+    const retry = setInterval(() => { if (desktopEnabled.current && !pushEndpoint.current) sync(); }, 60000);
+    return () => { clearInterval(retry); events.forEach((name) => window.removeEventListener(name, sync)); };
   }, [enrollPush, userId]);
   useEffect(() => {
-    setSound(localStorage.getItem("decors-inbox-sound") === "on");
+    setTone(preferredTone(userId, readPreference("decors-tone:" + userId)).id);
+    setSound(readPreference("decors-inbox-sound:" + userId, readPreference("decors-inbox-sound")) === "on");
     return () => {
       const context = audio.current;
       audio.current = null;
       if (context && context.state !== "closed") void context.close().catch(() => {});
     };
-  }, []);
+  }, [userId]);
   useEffect(() => {
     if (!sound) return;
     const unlock = () => void unlockAudio().catch(() => {});
@@ -306,7 +311,7 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
       await unlockAudio();
       await playSound();
     }
-    localStorage.setItem("decors-inbox-sound", sound ? "off" : "on");
+    writePreference("decors-inbox-sound:" + userId, sound ? "off" : "on");
     setSound(!sound);
   }
 
@@ -380,8 +385,17 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
       </button>
       {open && <section id="workspace-notifications" className={styles.inboxPanel} aria-label="Notification inbox">
         <div className={styles.inboxHeading}><h2>Notifications</h2><button type="button" aria-pressed={sound} onClick={() => void toggleSound().catch(() => setWriteError("Sound could not be enabled."))}>{sound ? "Sound on" : "Sound off"}</button>
-          {sound && <button type="button" onClick={() => void unlockAudio().then(playSound).catch(() => setWriteError("Sound could not be played."))}>Test</button>}
+
           <button disabled={!unread || saving} onClick={() => mark("all")}>Mark all read</button></div>
+        <div className={staff.soundPicker}>
+          <label>Alert sound<select value={tone} onChange={(event) => {
+            const value = event.target.value;
+            setTone(value);
+            if (!writePreference("decors-tone:" + userId, value)) setDesktopFeedback("Allow site storage to save this sound.");
+            void previewTone(value);
+          }}>{tones.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <button type="button" onClick={() => void previewTone(tone)}>Preview sound</button>
+        </div>
         <div className={styles.desktopControls}>
           <div><Icon name="Desktop" /><span><strong>Desktop alerts</strong><small>{desktop === "blocked" ? "Blocked in browser settings" : desktop === "unsupported" ? "Unavailable in this browser" : desktop === "on" ? (pushStatus === "connected" ? "Background push connected" : pushStatus === "connecting" ? "Connecting background push…" : "Local alerts only") : "Get alerts outside the workspace"}</small></span></div>
           <button type="button" disabled={testingDesktop || desktop === "blocked" || desktop === "unsupported"} aria-pressed={desktop === "on"} onClick={() => void toggleDesktop().catch((failure) => setWriteError("Desktop alert could not be enabled: " + failure.message))}>{desktop === "on" ? "Turn off" : "Enable"}</button>
@@ -420,17 +434,17 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
 
 function renderMentionText(message) {
   const names = [...new Set([...(message.mentions?.all ? ["all"] : []), ...(message.mentions?.recipients || []).map((person) => person.name)])].sort((a, b) => b.length - a.length);
-  if (!names.length) return message.body;
+  if (!names.length) return <LinkedText text={message.body} />;
   const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp("(^|\\s)(@(?:" + escaped.join("|") + "))(?=$|\\s|[.,!?;:])", "gi");
   const parts = [];
   let last = 0;
   for (const match of message.body.matchAll(pattern)) {
     const start = match.index + match[1].length;
-    parts.push(message.body.slice(last, start), <mark key={start} className={styles.mentionText}>{match[2]}</mark>);
+    parts.push(<LinkedText key={"body:" + last} text={message.body.slice(last, start)} />, <mark key={start} className={styles.mentionText}>{match[2]}</mark>);
     last = start + match[2].length;
   }
-  parts.push(message.body.slice(last));
+  parts.push(<LinkedText key={"body:" + last} text={message.body.slice(last)} />);
   return parts;
 }
 

@@ -1,5 +1,12 @@
+import { createHash } from "node:crypto";
 import { projectEventFilter } from "./projects.mjs";
 import { messageWasRead } from "./messaging.mjs";
+
+// Workspace IDs contain email addresses. Push event IDs must be opaque and URL-safe.
+export function reviewEventId(id, section, date) {
+  const token = createHash("sha256").update(String(id)).digest("hex").slice(0, 24);
+  return "details:" + token + ":" + section + ":" + +date;
+}
 
 // Match the same private conversation scope as the message history endpoint.
 export async function messageScope(actor, ops) {
@@ -31,7 +38,7 @@ export async function workspaceInbox(actor, ops) {
     ops.message_reads.find({ user: actor.id }).toArray(),
   ]);
   const detailFilter = actor.access.accounts
-    ? { $or: ["username", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
+    ? { $or: ["username", "profile", "bank"].map((section) => ({ ["detailReview." + section + ".status"]: "Pending" })) }
     : { _id: actor.id };
   const [detailAccounts, salaryEmails, announcements, projectEvents] = await Promise.all([
     actor.users.find({ workspaceAccount: true, isActive: true, ...detailFilter },
@@ -40,12 +47,12 @@ export async function workspaceInbox(actor, ops) {
     recent(ops.announcements, {}),
     recent(ops.project_events, projectEventFilter(actor, scope.find((clause) => clause.channel === "project").room.$in)),
   ]);
-  const detailEvents = detailAccounts.flatMap((person) => ["username", "bank"].flatMap((section) => {
+  const detailEvents = detailAccounts.flatMap((person) => ["username", "profile", "bank"].flatMap((section) => {
     const review = person.detailReview?.[section];
     const date = actor.access.accounts ? review?.requestedAt : review?.reviewedAt;
     if (!date || date < since || (actor.access.accounts && review.status !== "Pending")) return [];
-    const label = section === "bank" ? "Banking details" : "Username";
-    return [{ id: "details:" + person._id + ":" + section + ":" + +date, date,
+    const label = section === "profile" ? "Profile" : section === "bank" ? "Banking details" : "Username";
+    return [{ id: reviewEventId(person._id, section, date), date,
       title: actor.access.accounts ? person.name + " requested a change" : label + " change " + review.status.toLowerCase(),
       detail: label, tab: actor.access.accounts ? "People" : "Profile", important: true }];
   }));

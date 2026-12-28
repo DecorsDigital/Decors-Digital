@@ -1,5 +1,5 @@
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
-import { departments, designations } from "../../../operations/employee.mjs";
+import { assignments } from "../../../operations/employee.mjs";
 import { employeeId } from "../../../operations/employee-id.mjs";
 import bcrypt from "bcryptjs";
 import { createHash, randomBytes } from "node:crypto";
@@ -30,7 +30,9 @@ export async function POST(request) {
     if (!value || value.length > limit) return reply("Complete all required fields.", 400);
     profile[key] = value;
   }
-  if (!departments.includes(profile.department) || !designations.includes(profile.designation)) return reply("Select a department and employee role.", 400);
+  const assignment = assignments({ ...data, department: profile.department, designation: profile.designation });
+  if (!assignment) return reply("Select a department and employee role.", 400);
+  Object.assign(profile, assignment);
   const email = profile.email.toLowerCase();
   const username = normalizeUsername(data.username);
   if (!username) return reply(usernameHelp, 400);
