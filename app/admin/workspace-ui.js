@@ -17,6 +17,7 @@ const icons = {
   Download: "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
   Grip: "M9 5h.1 M15 5h.1 M9 12h.1 M15 12h.1 M9 19h.1 M15 19h.1",
   Search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14 M15 15l6 6",
+  Play: "M7 4l13 8-13 8z",
   Stop: "M6 6h12v12H6z",
   Plus: "M12 5v14 M5 12h14",
   Announcements: "M4 10v4h4l9 4V6L8 10H4z M8 14l2 5 M20 9l1-1 M20 15l1 1",

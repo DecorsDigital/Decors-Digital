@@ -1,3 +1,14 @@
+import { assigneeIds } from "./projects.mjs";
+
+// Check after project access is established. The timer owner can always stop
+// their current session even if the task was completed or reassigned meanwhile.
+export function timerBlockReason(task, actor, timer = null) {
+  if (task.status === "Completed") return "Task completed";
+  if (!actor.access.accounts && !assigneeIds(task).includes(actor.id)) return "Not assigned to you";
+  if (timer && timer.task !== task._id) return "Another timer is running";
+  return "";
+}
+
 // A time entry is one session, never the cumulative value on the clock.
 // Use the recorded dates, not each session's individually rounded billing minutes.
 export function taskTimePipeline(projectIds, user, task = null) {

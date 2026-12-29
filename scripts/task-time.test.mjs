@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { taskTimePipeline, clockLabel, elapsedMs } from "../app/operations/task-time.mjs";
+import { timerBlockReason, taskTimePipeline, clockLabel, elapsedMs } from "../app/operations/task-time.mjs";
 
 test("team time includes all active sessions but only one copy of saved time", () => {
   const now = Date.parse("2026-12-29T09:00:00Z");
@@ -46,4 +46,17 @@ test("resume totals are grouped by task without limiting session history", () =>
   assert.equal(pipeline[1].$group._id, "$task");
   assert.deepEqual(taskTimePipeline(["old"], "me", "specific")[0].$match,
     { project: { $in: ["old"] }, status: { $in: ["Tracked", "Approved"] }, task: "specific", user: "me" });
+});
+
+test("timer access follows task assignments, not project membership or a team clock", () => {
+  const actor = { id: "me", access: { projects: true } };
+  const task = { _id: "card", status: "To Do", assignees: ["teammate", "me"] };
+  assert.equal(timerBlockReason(task, actor), "");
+  assert.equal(timerBlockReason({ ...task, status: "In Progress" }, actor), "");
+  assert.equal(timerBlockReason({ _id: "old", assignee: "me", status: "To Do" }, actor), "");
+  assert.equal(timerBlockReason({ ...task, assignees: ["teammate"] }, actor), "Not assigned to you");
+  assert.equal(timerBlockReason({ ...task, assignees: [] }, { ...actor, access: { accounts: true } }), "");
+  assert.equal(timerBlockReason({ ...task, status: "Completed" }, actor), "Task completed");
+  assert.equal(timerBlockReason(task, actor, { task: "other" }), "Another timer is running");
+  assert.equal(timerBlockReason(task, actor, { task: "card" }), "");
 });

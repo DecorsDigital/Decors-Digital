@@ -617,8 +617,12 @@
 .trackedLabel span { margin-left: auto; color: var(--good-ink); }
 .clockRow { justify-content: space-between; margin-top: 3px; min-height: 30px; }
 .shell .teamClock, .shell .teamClock .timer { font-size: 17px; font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
-.shell .timeStrip .cardControl { font-size: 12px; min-height: 30px; padding: 4px 8px; color: var(--selection); background: var(--panel); }
-.shell .timeStrip .cardControl:hover { border-color: currentColor; }
+.shell .timeStrip .cardControl { font-size: 12px; min-height: 32px; padding: 4px 8px; color: white; background: var(--accent); border-color: transparent; }
+.shell .timeStrip .cardControl:hover:not(:disabled) { filter: brightness(1.12); }
+.shell .timeStrip .cardControl[data-state="stop"] { background: var(--panel); color: var(--bad-ink); }
+.shell .timeStrip .cardControl:disabled, .shell .taskActions button[aria-describedby]:disabled { color: var(--muted); background: var(--panel); border-color: var(--line); cursor: not-allowed; opacity: 1; }
+.timerHint { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.shell .timerHint button { min-height: 26px; padding: 0 2px; border: 0; font-size: inherit; font-weight: 650; color: var(--selection); background: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .shell .timeStrip .cardControl svg { width: 14px; height: 14px; }
 .personalTime { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding-inline: 10px; font-size: 12px; color: var(--muted); }
 .shell .personalTime .timer { font-size: inherit; }

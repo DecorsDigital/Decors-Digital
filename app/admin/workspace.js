@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
-import { clockLabel, elapsedMs } from "../operations/task-time.mjs";
+import { clockLabel, elapsedMs, timerBlockReason } from "../operations/task-time.mjs";
 import ProjectSetup from "./project-setup";
 import HomeTasks from "./home-tasks";
 import KpiPanel, { TaskRatings } from "./kpi-panel";
@@ -401,7 +401,8 @@ export default function Workspace() {
   const employeeOptions = activePeople.map((person) => [person._id, person.name]);
   const personName = (id) => id === me.id ? me.name : people.find((person) => person._id === id)?.name || projects.find((project) => project.manager === id)?.managerName || (id === "admin" ? "Administrator" : "Team member");
   const todayEntry = attendance.find((entry) => entry.day === today && entry.user === me.id);
-  const myTasks = tasks.filter((task) => assigneeIds(task).includes(me.id) && task.status !== "Completed");
+  const viewer = { id: me.id, access };
+  const timerTasks = tasks.filter((task) => !timerBlockReason(task, viewer));
   const openedRecord = tasks.find((task) => task._id === openedTask);
   const project = projects.find((item) => item._id === (openedRecord?.project || projectId)) || projects[0];
   const manages = project && (access.accounts || me.id === project.manager);
@@ -430,6 +431,33 @@ export default function Workspace() {
   const projectMembers = managerOptions.filter(([id]) => teamIds(project).includes(id));
   const canReviewTask = (task) => Boolean(project && taskReviewer(task, project, { id: me.id, access }));
   const isAssigned = (task) => assigneeIds(task).includes(me.id);
+  // Keep the board and task dialog in sync, including why an action is unavailable.
+  function timerControl(task, compact = false) {
+    if (timer?.task === task._id) {
+      return <button type="button" data-state="stop" className={compact ? styles.cardControl : styles.activeTaskTimer}
+        disabled={busy} title="Stop and save your session" onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}>
+        {compact ? <><Icon name="Stop" /> Stop</> :
+          <><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /> Stop &amp; save</>}
+      </button>;
+    }
+    const reason = timerBlockReason(task, viewer, timer);
+    const saved = previous(task._id);
+    const label = saved ? "Resume" : "Start timer";
+    const hint = "timer-hint-" + (compact ? "board-" : "detail-") + task._id;
+    return <>
+      <button type="button" className={compact ? styles.cardControl : styles.primary}
+        disabled={busy || Boolean(reason)} aria-describedby={reason ? hint : undefined}
+        title={reason || "Your time: " + clockLabel(saved)}
+        onClick={() => submit({ action: "startTimer", task: task._id })}>
+        <Icon name="Play" />{label}{saved > 0 && !compact && " " + clockLabel(saved)}
+      </button>
+      {reason && <small className={styles.timerHint} id={hint}>
+        {reason}
+        {reason === "Another timer is running" && <button type="button" onClick={() => setTab("Time")}>View timer</button>}
+        {!compact && reason === "Not assigned to you" && ". Ask the project manager to add you to this task."}
+      </small>}
+    </>;
+  }
   const openTask = (task) => { setOpenedTask(task._id); setProjectId(task.project); focusProject.current = { project: task.project, task: task._id }; setEditTask(false); setError(""); };
   const editTaskFromBoard = (task) => { openTask(task); setEditTask(true); };
   const deleteTask = (task) => confirmAction("Delete task?", "Remove “" + task.name + "” from the board. Recorded time and comments will be retained in storage.", "Delete task", async () => {
@@ -699,8 +727,7 @@ export default function Workspace() {
                       <div><dt>Time estimate</dt><dd>{taskDraft.estimate ? formatDuration(taskDraft.estimate) : "Not set"}</dd></div>
                     </dl>
                     <div className={styles.taskActions}>
-                      {timer?.task === taskDraft._id ? <button type="button" className={styles.activeTaskTimer} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /> Stop &amp; save</button> :
-                        (isAssigned(taskDraft) || access.accounts) && !timer && taskDraft.status !== "Completed" && <button type="button" disabled={busy} onClick={() => submit({ action: "startTimer", task: taskDraft._id })}><Icon name="Attendance" /> {previous(taskDraft._id) ? "Resume " + clockLabel(previous(taskDraft._id)) : "Start timer"}</button>}
+                      {timerControl(taskDraft)}
                       {statuses.some((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), isAssigned(taskDraft))) &&
                         <label>Move task<select value="" onChange={(event) => moveTask(taskDraft, event.target.value)}>
                           <option disabled value="">Select status</option>
@@ -766,9 +793,7 @@ export default function Workspace() {
                     </div>
                     <div className={styles.clockRow}>
                       <span className={styles.teamClock}>{trackedTime(task._id)}</span>
-                      {running ?
-                        <button className={styles.cardControl} disabled={busy} title="Stop and save your session" onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><Icon name="Stop" /> Stop</button> :
-                        (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} disabled={busy} title={"Your time: " + clockLabel(previous(task._id))} onClick={() => submit({ action: "startTimer", task: task._id })}>{previous(task._id) ? "Resume" : "Start timer"}</button>}
+                      {timerControl(task, true)}
                     </div>
                   </div>
                   {otherTime && (running || previous(task._id) > 0) && <div className={styles.personalTime}>
@@ -796,7 +821,8 @@ export default function Workspace() {
           <Panel title="Task timer">{timer ? <>
             <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} savedMs={myTime} /></div>
             <div className={styles.actions}><button className={styles.primary} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}>Stop and save</button><button onClick={() => confirmAction("Discard running timer?", "Only the current session will be lost. Previously saved time will be kept.", "Discard timer", () => submit({ action: "discardTimer", startedAt: timer.startedAt }), true)}>Discard timer</button></div>
-          </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name + (previous(item._id) ? " · Resume " + clockLabel(previous(item._id)) : "")])} /></Form>}</Panel>
+          </> : timerTasks.length ? <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={timerTasks.map((item) => [item._id, item.name + (previous(item._id) ? " · Resume " + clockLabel(previous(item._id)) : "")])} /></Form> :
+            <p className={styles.muted}>No open tasks available. Ask your project manager to assign you to a task.</p>}</Panel>
           <Panel title="Manual time entry"><Form action="manualTime" submit={submit} label="Submit for admin review">
             <Field name="task" label="Task" options={tasks.filter((item) => assigneeIds(item).includes(me.id) || access.accounts).map((item) => [item._id, item.name])} />
             <Field name="day" label="Work date" type="date" max={today} defaultValue={today} />

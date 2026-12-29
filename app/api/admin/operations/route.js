@@ -1,4 +1,4 @@
-import { taskTimePipeline } from "../../../operations/task-time.mjs";
+import { taskTimePipeline, timerBlockReason } from "../../../operations/task-time.mjs";
 import { messageView, reactionUpdate } from "../../../operations/reactions.mjs";
 import { KpiError, getWorkFile, kpiView, rateTask, taskRatings } from "../../../operations/kpi-store.mjs";
 import { deliveryUpdate } from "../../../operations/kpis.mjs";
@@ -910,8 +910,8 @@ async function mutate(request, actor) {
         await session.withTransaction(async () => {
           const task = await ops.tasks.findOne({ _id: field(input.task), ...activeRecord }, { session });
           check(task && await ops.projects.findOne({ _id: task.project, ...projectScope(actor) }, { session }));
-          check(assigneeIds(task).includes(id) || access.accounts);
-          check(task.status !== "Completed", "This task is already completed.", 400);
+          const reason = timerBlockReason(task, actor);
+          check(!reason, reason, task.status === "Completed" ? 400 : 403);
           await ops.projects.updateOne({ _id: task.project, ...activeRecord }, { $inc: { assignmentVersion: 1 } }, { session });
           await ops.timers.insertOne({ _id: id, task: task._id, project: task.project, title: task.name, startedAt: now }, { session });
         });
