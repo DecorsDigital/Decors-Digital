@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { taskTimePipeline, clockLabel, elapsedMs } from "../app/operations/task-time.mjs";
+
+test("restarting and refreshing a task resumes at the saved time, not at zero", () => {
+  const resume = "2026-12-28T09:30:00.000Z";
+  const at = Date.parse(resume);
+  const saved = 3599700;
+  assert.equal(clockLabel(elapsedMs(resume, saved, at)), "00:59:59");
+  assert.equal(clockLabel(elapsedMs(resume, saved, at + 1300)), "01:00:01");
+  // A reload, background refresh or delayed tick must not add the same interval twice.
+  for (let i = 0; i < 3; i++) {
+    assert.equal(clockLabel(elapsedMs(resume, saved, at + 63100)), "01:01:02");
+  }
+});
+
+test("a second start adds only the new session, not the stopped interval", () => {
+  const first = "2026-12-28T07:00:00Z";
+  const second = "2026-12-28T11:30:00Z";
+  const saved = elapsedMs(first, 0, Date.parse(first) + 19250);
+  const resumed = elapsedMs(second, saved, Date.parse(second) + 20750);
+  assert.equal(resumed, 40000);
+  assert.equal(clockLabel(resumed), "00:00:40");
+  assert.equal(clockLabel(elapsedMs(second, 0, Date.parse(second))), "00:00:00");
+});
+
+test("clock skew never reduces saved time, and totals can exceed 24 hours", () => {
+  const start = "2026-12-28T11:00:00Z";
+  assert.equal(elapsedMs(start, 10_000, Date.parse(start) - 60000), 10_000);
+  assert.equal(clockLabel(28 * 3600000 + 70999), "28:01:10");
+});
+
+test("resume totals are grouped by task without limiting session history", () => {
+  const pipeline = taskTimePipeline(["one", "two"], "me");
+  assert.deepEqual(pipeline[0].$match, { project: { $in: ["one", "two"] }, status: { $in: ["Tracked", "Approved"] } });
+  assert.equal(pipeline.some((stage) => stage.$limit), false);
+  assert.equal(pipeline[1].$group._id, "$task");
+  assert.deepEqual(taskTimePipeline(["old"], "me", "specific")[0].$match,
+    { project: { $in: ["old"] }, status: { $in: ["Tracked", "Approved"] }, task: "specific", user: "me" });
+});

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
+import { clockLabel, elapsedMs } from "../operations/task-time.mjs";
+import ProjectSetup from "./project-setup";
 import HomeTasks from "./home-tasks";
 import KpiPanel from "./kpi-panel";
 import { disableWorkspacePush } from "./push-client.mjs";
@@ -309,6 +311,7 @@ export default function Workspace() {
     setError("");
     setNotice("");
     let announcementPublished = false;
+    let savedClient;
     try {
       const response = await fetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
@@ -347,6 +350,10 @@ export default function Workspace() {
         await refreshMore("Announcements").catch(() => {});
         setNotice(input.action === "publishAnnouncement" ? "Announcement published. Check its email delivery status." : "Announcement email delivery updated.");
       } else if (input.action !== "message") {
+        if (input.action === "client") {
+          savedClient = (await response.json()).client;
+          if (!savedClient?._id) throw new Error("Could not confirm the new client. Check the list before trying again.");
+        }
         if (input.action === "project") {
           const created = await response.json();
           if (created.project) {
@@ -355,10 +362,10 @@ export default function Workspace() {
           }
         }
         await load().catch(() => {});
-        setNotice(input.action === "deleteProject" ? "Project deleted." : input.action === "deleteTask" ? "Task deleted." : input.action === "emailPayslip" ? "Salary invoice email sent." : ["updateProfile", "requestDetailsReview"].includes(input.action) ? "Request sent for administrator approval." : "Saved.");
+        if (!savedClient) setNotice(input.action === "deleteProject" ? "Project deleted." : input.action === "deleteTask" ? "Task deleted." : input.action === "emailPayslip" ? "Salary invoice email sent." : ["updateProfile", "requestDetailsReview"].includes(input.action) ? "Request sent for administrator approval." : "Saved.");
       }
       notifyWorkspaceChanged();
-      return true;
+      return savedClient || true;
     } catch (failure) {
       if (["publishAnnouncement", "deliverAnnouncement"].includes(input.action)) await refreshMore("Announcements").catch(() => {});
       if (["emailPayslip", "publishAnnouncement", "deliverAnnouncement"].includes(input.action)) await load().catch(() => {});
@@ -406,7 +413,14 @@ export default function Workspace() {
   const attendanceEmployee = { ...visibleAttendancePerson, id: visibleAttendancePerson._id || me.id };
   const firstCorrectionDay = firstAttendanceCorrectionDay(today);
   const attendanceReady = attendanceHistory?.person === attendancePerson ? attendanceHistory : null;
-  const loggedMinutes = new Map(taskTotals.map((item) => [item._id, item.minutes]));
+  const savedTime = new Map(taskTotals.map((item) => [item._id, item]));
+  const previous = (id) => savedTime.get(id)?.personalMs || 0;
+  const myTime = timer?.savedMs ?? previous(timer?.task);
+  const trackedTime = (id) => {
+    const total = savedTime.get(id);
+    const ms = total?.totalMs ?? (total?.minutes || 0) * 60000;
+    return timer?.task === id ? <TimerClock start={timer.startedAt} savedMs={ms} /> : clockLabel(ms);
+  };
   const managerOptions = [...employeeOptions, ...(!employeeOptions.some(([id]) => id === me.id) ? [[me.id, me.name]] : [])];
   const projectMembers = managerOptions.filter(([id]) => teamIds(project).includes(id));
   const canReviewTask = (task) => Boolean(project && taskReviewer(task, project, { id: me.id, access }));
@@ -494,8 +508,8 @@ export default function Workspace() {
         <div className={styles.toolbar}>
           <GlobalTaskSearch onOpen={openProjectTarget} />
           {timer && <div className={styles.activeTimer} aria-label="Running task timer">
-            <button type="button" onClick={() => { if (timer.project && timer.task) openProjectTarget(timer.project, timer.task); else setTab("Time"); }} title={timer.title}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /><span className={styles.timerTask}>{timer.title}</span></button>
-            <button type="button" aria-label="Stop and save timer" title="Stop and save timer" onClick={() => submit({ action: "stopTimer" })}><Icon name="Stop" /></button>
+            <button type="button" onClick={() => { if (timer.project && timer.task) openProjectTarget(timer.project, timer.task); else setTab("Time"); }} title={timer.title}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /><span className={styles.timerTask}>{timer.title}</span></button>
+            <button type="button" aria-label="Stop and save timer" title="Stop and save timer" disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><Icon name="Stop" /></button>
           </div>}
           <label className={styles.themeControl}><Icon name="Theme" /><select aria-label="Workspace theme" value={theme} onChange={(event) => changeTheme(event.target.value)}>
             <option value="system">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option>
@@ -676,12 +690,12 @@ export default function Workspace() {
                       <div><dt>Due date</dt><dd>{taskDraft.deadline}</dd></div>
                       <div><dt>Supervisor</dt><dd>{personName(taskDraft.supervisor || project.manager)}</dd></div>
                       <div><dt>Priority</dt><dd><span className={styles.priority} data-priority={taskDraft.priority}>{taskDraft.priority}</span></dd></div>
-                      <div><dt>Time tracked</dt><dd>{formatDuration(loggedMinutes.get(taskDraft._id) || 0)}</dd></div>
+                      <div><dt>Team time tracked</dt><dd>{trackedTime(taskDraft._id)}</dd></div>
                       <div><dt>Time estimate</dt><dd>{taskDraft.estimate ? formatDuration(taskDraft.estimate) : "Not set"}</dd></div>
                     </dl>
                     <div className={styles.taskActions}>
-                      {timer?.task === taskDraft._id ? <button type="button" className={styles.activeTaskTimer} onClick={() => submit({ action: "stopTimer" })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /> Stop &amp; save</button> :
-                        (isAssigned(taskDraft) || access.accounts) && !timer && taskDraft.status !== "Completed" && <button type="button" onClick={() => submit({ action: "startTimer", task: taskDraft._id })}><Icon name="Attendance" /> Start timer</button>}
+                      {timer?.task === taskDraft._id ? <button type="button" className={styles.activeTaskTimer} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /> Stop &amp; save</button> :
+                        (isAssigned(taskDraft) || access.accounts) && !timer && taskDraft.status !== "Completed" && <button type="button" disabled={busy} onClick={() => submit({ action: "startTimer", task: taskDraft._id })}><Icon name="Attendance" /> {previous(taskDraft._id) ? "Resume " + clockLabel(previous(taskDraft._id)) : "Start timer"}</button>}
                       {statuses.some((to) => taskTransition(taskDraft.status, to, canReviewTask(taskDraft), isAssigned(taskDraft))) &&
                         <label>Move task<select value="" onChange={(event) => moveTask(taskDraft, event.target.value)}>
                           <option disabled value="">Select status</option>
@@ -734,9 +748,9 @@ export default function Workspace() {
                   </div>
                   <div className={styles.cardMeta}><span className={styles.priority} data-priority={task.priority}>{task.priority}</span><span className={styles.cardDue} data-overdue={task.deadline < today && task.status !== "Completed"}>{task.deadline || "No due date"}</span></div>
                   {task.revisions?.length > 0 && ["Changes Requested", "In Revision"].includes(task.status) && <p className={styles.cardRevision}>Revision feedback available</p>}
-                  <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime}>{formatDuration(loggedMinutes.get(task._id) || 0)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
-                  {timer?.task === task._id ? <button className={styles.cardControl} onClick={() => submit({ action: "stopTimer" })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} /> Stop</button> :
-                    (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} onClick={() => submit({ action: "startTimer", task: task._id })}><Icon name="Attendance" /> Start timer</button>}
+                  <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime} title="Team time tracked / estimate">{trackedTime(task._id)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
+                  {timer?.task === task._id ? <button className={styles.cardControl} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /> Stop</button> :
+                    (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} disabled={busy} onClick={() => submit({ action: "startTimer", task: task._id })}><Icon name="Attendance" /> {previous(task._id) ? "Resume " + clockLabel(previous(task._id)) : "Start timer"}</button>}
                   {manages && <TaskControls task={task} edit={editTaskFromBoard} remove={deleteTask} />}
                   {moves.length > 0 && <select aria-label={"Move " + task.name} className={styles.cardMove} value="" onChange={(event) => moveTask(task, event.target.value)}>
                     <option value="" disabled>Move task</option>{moves.map((to) => <option key={to}>{to}</option>)}
@@ -757,9 +771,9 @@ export default function Workspace() {
         </section>}
         {tab === "Time" && <>
           <Panel title="Task timer">{timer ? <>
-            <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} /></div>
-            <div className={styles.actions}><button className={styles.primary} onClick={() => submit({ action: "stopTimer" })}>Stop and save</button><button onClick={() => confirmAction("Discard running timer?", "The elapsed time will be lost.", "Discard timer", () => submit({ action: "discardTimer" }), true)}>Discard timer</button></div>
-          </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name])} /></Form>}</Panel>
+            <div className={styles.row}><strong>{timer.title}</strong><TimerClock start={timer.startedAt} savedMs={myTime} /></div>
+            <div className={styles.actions}><button className={styles.primary} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}>Stop and save</button><button onClick={() => confirmAction("Discard running timer?", "Only the current session will be lost. Previously saved time will be kept.", "Discard timer", () => submit({ action: "discardTimer", startedAt: timer.startedAt }), true)}>Discard timer</button></div>
+          </> : <Form action="startTimer" submit={submit} label="Start timer"><Field name="task" label="Task" options={myTasks.map((item) => [item._id, item.name + (previous(item._id) ? " · Resume " + clockLabel(previous(item._id)) : "")])} /></Form>}</Panel>
           <Panel title="Manual time entry"><Form action="manualTime" submit={submit} label="Submit for admin review">
             <Field name="task" label="Task" options={tasks.filter((item) => assigneeIds(item).includes(me.id) || access.accounts).map((item) => [item._id, item.name])} />
             <Field name="day" label="Work date" type="date" max={today} defaultValue={today} />
@@ -916,10 +930,19 @@ export default function Workspace() {
         </>}
       </fieldset>
     </main>
-    {projectDialog && <ProjectDialog title={projectDialog === "client" ? "New client" : projectDialog === "project" ? "New project" : projectDialog === "edit" ? "Edit project" : "Assign task"} close={() => setProjectDialog("")} wide={projectDialog !== "client"}>
+    {["client", "project"].includes(projectDialog) && <ProjectSetup
+      clients={clients.filter((item) => access.accounts || item.owner === me.id)}
+      newClient={projectDialog === "client"} submit={submit} busy={busy} error={error}
+      clearError={() => setError("")} close={() => { setProjectDialog(""); setError(""); }}>
+      {(client) => <ProjectForm client={client} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
+        const saved = await submit(values);
+        if (saved) setProjectDialog("");
+        return saved;
+      }} />}
+    </ProjectSetup>}
+    {["edit", "task"].includes(projectDialog) && <ProjectDialog title={projectDialog === "edit" ? "Edit project" : "Assign task"} close={() => setProjectDialog("")} wide>
       {error && <p className={styles.alert} role="alert">{error}</p>}
-      {projectDialog === "client" && <Form action="client" submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} label="Create client"><Field name="name" label="Client name" /></Form>}
-      {["project", "edit"].includes(projectDialog) && <ProjectForm project={projectDialog === "edit" ? project : null} clients={clients} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
+      {projectDialog === "edit" && project && <ProjectForm project={project} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
         const saved = await submit(values); if (saved) setProjectDialog(""); return saved;
       }} />}
       {projectDialog === "task" && project && <TaskForm project={project} projectMembers={projectMembers} submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} />}
@@ -949,14 +972,13 @@ function formatDuration(mins) {
   return Math.floor(mins / 60) + "h " + mins % 60 + "m";
 }
 
-function TimerClock({ start }) {
+function TimerClock({ start, savedMs }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
-  return <strong className={styles.timer}>{[Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((part) => String(part).padStart(2, "0")).join(":")}</strong>;
+  return <strong className={styles.timer}>{clockLabel(elapsedMs(start, savedMs, now))}</strong>;
 }
 
 function TaskControls({ task, edit, remove }) {
@@ -966,13 +988,12 @@ function TaskControls({ task, edit, remove }) {
   </div>;
 }
 
-function ProjectForm({ project, clients, employeeOptions, managerOptions, me, submit }) {
+function ProjectForm({ project, client, employeeOptions, managerOptions, me, submit }) {
   const manager = project?.manager || me.id;
   const options = managerOptions.some(([id]) => id === manager) ? managerOptions : [...managerOptions, [manager, project?.managerName || "Current project manager"]];
   return <Form action={project ? "updateProject" : "project"} className={styles.projectForm} label={project ? "Save project" : "Create project"}
-    submit={(values) => submit({ ...values, ...(project ? { id: project._id, client: project.client } : {}) })}>
+    submit={(values) => submit({ ...values, ...(project ? { id: project._id, client: project.client } : { client: client._id }) })}>
     <Field name="name" label="Project name" defaultValue={project?.name} />
-    {!project && <Field name="client" label="Client" options={clients.map((client) => [client._id, client.name])} />}
     <label className={styles.fullField}>Description<textarea name="description" rows={3} maxLength={2000} defaultValue={project?.description || ""} /></label>
     <Field name="start" label="Start date" type="date" defaultValue={project?.start} required={false} />
     <Field name="deadline" label="Due date" type="date" defaultValue={project?.deadline} />

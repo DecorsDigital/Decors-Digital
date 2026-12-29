@@ -1,3 +1,4 @@
+import { taskTimePipeline } from "../../../operations/task-time.mjs";
 import { KpiError, getWorkFile, kpiView, rateWork, submitWork } from "../../../operations/kpi-store.mjs";
 import { deliveryUpdate } from "../../../operations/kpis.mjs";
 import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
@@ -242,12 +243,15 @@ async function snapshot(actor, request) {
     ops.timers.findOne({ _id: id }),
     access.accounts ? ops.time_entries.countDocuments({ status: "Pending" }) : 0,
     ops.leave_balances.find({ year: dhakaDate(new Date()).slice(0, 4), ...(access.people ? {} : { user: id }) }).limit(200).toArray(),
-    ops.time_entries.aggregate([
-      { $match: { project: { $in: projectIds }, status: { $in: ["Tracked", "Approved"] } } },
-      { $group: { _id: "$task", minutes: { $sum: "$duration" } } },
-    ]).toArray(),
+    ops.time_entries.aggregate(taskTimePipeline(projectIds, id)).toArray(),
     ops.settings.findOne({ _id: "office-network" }),
   ]);
+  // A timer can outlive the recent-project window. Only fetch its owner's
+  // saved sessions when the active task isn't covered by the normal totals.
+  if (timer && !projectIds.includes(timer.project)) {
+    const [personal] = await ops.time_entries.aggregate(taskTimePipeline([timer.project], id, timer.task)).toArray();
+    timer.savedMs = personal?.personalMs || 0;
+  }
   if (focusProjectId && projectIds.includes(focusProjectId)) {
     const selectedTasks = await recent(ops.tasks, { ...activeRecord, project: focusProjectId }, 500);
     const included = new Set(tasks.map((task) => task._id));
@@ -756,10 +760,12 @@ async function mutate(request, actor) {
       await pushTo([item.user], "decision:" + item._id + ":" + input.status);
       break;
     }
-    case "client":
+    case "client": {
       check(access.projects);
-      await ops.clients.insertOne({ _id: randomUUID(), name: field(input.name), owner: id, ...record });
-      break;
+      const client = { _id: randomUUID(), name: field(input.name), owner: id, ...record };
+      await ops.clients.insertOne(client);
+      return Response.json({ ok: true, client: { _id: client._id, name: client.name } });
+    }
     case "deleteProject":
     case "deleteTask": {
       const deletingProject = input.action === "deleteProject";
@@ -914,7 +920,8 @@ async function mutate(request, actor) {
       try {
         await session.withTransaction(async () => {
           const timer = await ops.timers.findOne({ _id: id }, { session });
-          check(timer, "No timer is running.", 409);
+          check(timer && (!input.startedAt || input.startedAt === timer.startedAt.toISOString()),
+            "The running timer changed. Refresh your workspace and try again.", 409);
           const duration = Math.max(1, Math.round((+now - +timer.startedAt) / 60000));
           check(duration <= 1440, "This timer exceeds 24 hours. Discard it and submit a manual entry for review.", 400);
           await ops.time_entries.insertOne({ _id: id + ":" + +timer.startedAt, user: id, task: timer.task, project: timer.project, title: timer.title,
@@ -926,9 +933,11 @@ async function mutate(request, actor) {
       }
       break;
     }
-    case "discardTimer":
-      await ops.timers.deleteOne({ _id: id });
+    case "discardTimer": {
+      const result = await ops.timers.deleteOne({ _id: id, ...(input.startedAt ? { startedAt: new Date(field(input.startedAt)) } : {}) });
+      check(result.deletedCount, "The running timer changed. Refresh your workspace and try again.", 409);
       break;
+    }
     case "manualTime": {
       const task = await findTask(input.task);
       check(assigneeIds(task).includes(id) || access.accounts);

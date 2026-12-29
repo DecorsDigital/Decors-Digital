@@ -612,6 +612,7 @@
 .shell .cardControl { font-size: 11px; min-height: 28px; padding: 4px 6px; border: none; color: var(--selection); background: transparent; }
 .shell .cardControl svg { width: 14px; height: 14px; }
 .shell .cardControl .timer { font-size: 11px; }
+.shell .cardTime .timer, .shell .taskMeta .timer, .shell .activeTaskTimer .timer { font-size: inherit; white-space: nowrap; }
 .shell select.cardMove { min-height: 30px; font-size: 11px; padding-block: 4px; margin-top: 5px; }
 .projectWorkspace .taskList { padding: 10px 14px; gap: 0; }
 .taskListHead { display: grid; grid-template-columns: minmax(100px, 2fr) repeat(2, minmax(75px, 1fr)) minmax(90px, auto); gap: 8px; padding: 10px 14px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
@@ -642,6 +643,19 @@
 .projectDialog::backdrop { background: #101b2285; }
 .projectDialog > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 17px; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 40; background: var(--panel); }
 .projectDialogBody { display: grid; gap: 12px; padding: 18px; }
+.setupBody { border: 0; min-width: 0; padding: 0; margin: 0; }
+.setupSteps { list-style: none; display: flex; gap: 14px; margin: 0 0 4px; padding: 0; color: var(--muted); font-size: 13px; }
+.setupSteps li { border-bottom: 2px solid var(--line); padding: 0 0 7px; flex: 1; }
+.setupSteps [aria-current="step"] { color: var(--selection); font-weight: 700; border-color: var(--accent); }
+.clientStep { display: grid; gap: 16px; min-width: 0; }
+.clientStep .segment { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; gap: 3px; background: var(--panel-alt); border: 1px solid var(--line); border-radius: 9px; }
+.shell .clientStep .segment button { border-color: transparent; background: transparent; padding: 6px 4px; }
+.shell .clientStep .segment button[aria-pressed="true"] { background: var(--panel); border-color: var(--line); color: var(--selection); }
+.shell .clientStep button:disabled { cursor: not-allowed; }
+.chosenClient { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 13px; margin-bottom: 14px; }
+.chosenClient div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.chosenClient span { color: var(--muted); font-size: 12px; }
+.chosenClient button { flex-shrink: 0; }
 .projectForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; align-items: start; }
 .projectForm .fullField, .projectForm .memberPicker, .projectForm > button { grid-column: 1 / -1; }
 .projectForm .memberMenu { position: static; box-shadow: none; min-width: 0; }
