@@ -1,12 +1,10 @@
 import { GridFSBucket } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { assigneeIds } from "./projects.mjs";
 import { dhakaDate } from "./rules.mjs";
 import { validScore } from "./feedback.mjs";
-import { canReviewWork, canSubmitWork, deliverySummary, fileLimit, qualitySummary,
-  reviewHistory, uploadLimit, workFileType, workResult } from "./kpis.mjs";
+import { creativeRole, deliverySummary, qualitySummary, reviewHistory, workResult } from "./kpis.mjs";
 
 const active = { deletedAt: { $exists: false } };
 const submissions = (actor) => actor.db.collection("ops_work_samples");
@@ -36,6 +34,92 @@ async function monthlyTasks(ops, person, month) {
   return { rows, history: reviewHistory(events) };
 }
 
+// Task details, the monthly queue and the write path use the same assignment
+// rules. Project membership alone, including administrator access, is not enough.
+function canRate(task, project, viewer) {
+  const supervisor = task.supervisor || project.manager;
+  return assigneeIds(task).includes(viewer) || supervisor === viewer;
+}
+
+const reviewable = ["In Review", "Completed"];
+const taskFields = { name: 1, project: 1, assignee: 1, assignees: 1, status: 1, supervisor: 1,
+  delivery: 1, reviewDay: 1, updatedAt: 1, createdAt: 1 };
+const taskDay = (task) => task.delivery?.completed || task.reviewDay ||
+  (task.updatedAt || task.createdAt ? dhakaDate(task.updatedAt || task.createdAt) : null);
+const employeeFields = { name: 1, designation: 1, additionalDesignation: 1 };
+
+async function ratingRows(actor, projects, tasks, month, current) {
+  const projectMap = new Map(projects.map((project) => [project._id, project]));
+  const pairs = [];
+  for (const task of tasks) {
+    const project = projectMap.get(task.project);
+    if (!project || !reviewable.includes(task.status) || !canRate(task, project, actor.id)) continue;
+    for (const author of assigneeIds(task)) {
+      if (task.delivery && !task.delivery.assignees.includes(author)) continue;
+      pairs.push({ task, project, author, _id: key(task._id, author) });
+    }
+  }
+  if (!pairs.length) return [];
+  const [people, samples] = await Promise.all([
+    actor.users.find({ _id: { $in: [...new Set(pairs.map((pair) => pair.author))] }, workspaceAccount: true, isActive: true },
+      { projection: employeeFields }).toArray(),
+    submissions(actor).find({ _id: { $in: pairs.map((pair) => pair._id) } }).toArray(),
+  ]);
+  const creatives = new Map(people.filter((p) => creativeRole(p.designation, p.additionalDesignation)).map((p) => [p._id, p]));
+  const existing = new Map(samples.map((row) => [row._id, row]));
+  const rows = [];
+  for (const { task, project, author, _id } of pairs) {
+    const person = creatives.get(author);
+    if (!person) continue;
+    // Preserve the original month and previously uploaded files. Never issue
+    // another KPI for a second review, a status change or an old submission.
+    const sample = existing.get(_id);
+    const day = sample?.day || taskDay(task);
+    if (sample && (sample.project !== project._id || sample.author !== author || sample.task !== task._id)) continue;
+    const period = sample?.month || day?.slice(0, 7);
+    if (!period || (month && period !== month)) continue;
+    const record = sample || { id: _id, author, authorName: person.name, day, files: [] };
+    const result = workResult({ ...record, name: task.name, projectName: project.name }, actor.id);
+    const own = author === actor.id;
+    rows.push({ ...result, task: task._id, projectId: task.project, employee: author, month: period, own, editable: !own && current === period });
+  }
+  return rows;
+}
+
+export async function taskRatings(actor, ops, scope, taskId, today) {
+  requireKpi(typeof taskId === "string" && taskId.length > 0 && taskId.length <= 160, "Choose a task.");
+  const task = await ops.tasks.findOne({ _id: taskId, ...active }, { projection: taskFields });
+  const project = task && await ops.projects.findOne({ ...scope, _id: task.project }, { projection: { name: 1, manager: 1 } });
+  requireKpi(project && canRate(task, project, actor.id), "You are not assigned to this task.", 403);
+  return ratingRows(actor, [project], [task], null, today.slice(0, 7));
+}
+
+export async function rateTask(actor, ops, scope, input, today) {
+  requireKpi(validScore(input.score), "Select 1 to 5 stars.");
+  const comment = input.comment ?? "";
+  requireKpi(typeof comment === "string" && comment.length <= 500, "Keep feedback within 500 characters.");
+  const rows = await taskRatings(actor, ops, scope, input.task, today);
+  const row = rows.find((row) => row.employee === input.employee);
+  requireKpi(row?.editable, "Choose another assigned designer or editor on a task open for rating.", 403);
+  const _id = key(input.task, row.employee);
+  const path = "reviews." + Buffer.from(actor.id).toString("base64url");
+  const vote = { by: actor.id, score: input.score, comment: comment.trim(), updatedAt: new Date() };
+  // The existing unique task/author key and a single dotted update also handle
+  // concurrent first votes and edits without replacing another reviewer's vote.
+  const filter = { _id, month: row.month, author: row.employee, task: input.task };
+  const change = { $set: { [path]: vote } };
+  try {
+    await submissions(actor).updateOne(filter, { ...change, $setOnInsert: {
+      id: randomUUID(), name: row.name, project: row.projectId, projectName: row.project,
+      day: row.day, authorName: row.author, files: [], createdAt: vote.updatedAt,
+    } }, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const result = await submissions(actor).updateOne(filter, change);
+    requireKpi(result.matchedCount, "This task changed. Please refresh.", 409);
+  }
+}
+
 export async function kpiView(actor, ops, scope, query, today) {
   const current = today.slice(0, 7);
   const month = query.get("kpis") || current;
@@ -43,27 +127,33 @@ export async function kpiView(actor, ops, scope, query, today) {
   const subject = query.get("employee") || actor.id;
   const mine = subject === actor.id;
   requireKpi(mine || actor.access.people, "You can only view your own report.", 403);
-  const eligible = mine && canSubmitWork(actor.profile.designation, actor.profile.additionalDesignation);
+  const eligible = mine && creativeRole(actor.profile.designation, actor.profile.additionalDesignation);
   const directory = actor.access.people ? await actor.users.find({ workspaceAccount: true, registrationStatus: { $nin: ["pending", "declined"] } },
     { projection: { name: 1, designation: 1 } }).sort({ name: 1 }).toArray() : [];
   requireKpi(mine || directory.some((p) => p._id === subject), "Employee unavailable.", 404);
 
   const works = submissions(actor);
   const [projects, submitted, deadlines] = await Promise.all([
-    ops.projects.find(scope, { projection: { name: 1 } }).toArray(),
+    ops.projects.find(scope, { projection: { name: 1, manager: 1 } }).toArray(),
     works.find({ author: subject, month }).sort({ createdAt: -1 }).toArray(),
     monthlyTasks(ops, subject, month),
   ]);
   const names = new Map(projects.map((row) => [row._id, row.name]));
-  const projectsFilter = { project: { $in: [...names.keys()] }, ...active };
-  const choices = eligible && current === month;
-  const [queue, tasks, used] = await Promise.all([
-    mine ? works.find({ month, author: { $ne: actor.id }, project: projectsFilter.project }).sort({ createdAt: -1 }).toArray() : [],
-    choices ? ops.tasks.find({ ...projectsFilter, $or: [{ assignees: actor.id }, { assignee: actor.id }] },
-      { projection: { project: 1, name: 1, status: 1, assignees: 1, assignee: 1, delivery: 1 } }).sort({ createdAt: -1 }).toArray() : [],
-    choices ? works.distinct("task", { author: actor.id }) : [],
-  ]);
-
+  const monthStart = month + "-01";
+  const monthStartTime = new Date(monthStart + "T00:00:00+06:00");
+  const currentTasks = mine && month === current && projects.length ? await ops.tasks.find({
+    ...active, project: { $in: [...names.keys()] }, status: { $in: reviewable },
+    // Avoid reading every completed task in the project's lifetime.
+    $and: [{ $or: [
+      { "delivery.completed": { $gte: monthStart } }, { reviewDay: { $gte: monthStart } },
+      { createdAt: { $gte: monthStartTime } },
+      { updatedAt: { $gte: monthStartTime } },
+    ] }],
+    $or: [{ assignees: actor.id }, { assignee: actor.id }, { supervisor: actor.id },
+      { supervisor: null, project: { $in: projects.filter((p) => p.manager === actor.id).map((p) => p._id) } }],
+  }, { projection: taskFields }).sort({ updatedAt: -1 }).toArray() : [];
+  // Only current assignments can enter the queue. Legacy records stay in reports.
+  const rows = await ratingRows(actor, projects, currentTasks, month, current);
   const history = deadlines.history;
   // The owner's score survives removal from a project. File access does not.
   const own = submitted.map((work) => {
@@ -71,23 +161,13 @@ export async function kpiView(actor, ops, scope, query, today) {
     if (!names.has(work.project)) row.files = [];
     return row;
   });
-  const taken = new Set(used);
-  const possible = tasks.filter((task) => !taken.has(task._id) && assignedForWork(task, actor.id, month));
-  const legacy = possible.filter((task) => task.status === "Completed" && !task.delivery);
-  const completed = legacy.length ? reviewHistory(await ops.project_events.find({ kind: "task-status", title: "Task moved to Completed",
-    subject: { $in: legacy.map((task) => "task:" + task._id) } }, { projection: { subject: 1, title: 1, createdAt: 1 } }).toArray()) : new Map();
+  const saved = new Set(submitted.map((sample) => sample.task));
+  own.push(...rows.filter((row) => row.own && !saved.has(row.task)));
   return {
     month, mine, eligible, directory, quality: qualitySummary(own), work: own,
     delivery: deliverySummary(deadlines.rows, subject, month, today, history),
-    options: possible.filter((task) => task.status !== "Completed" || task.delivery || completed.get(task._id)?.completed?.startsWith(month + "-"))
-      .map((task) => ({ id: task._id, name: task.name, project: names.get(task.project) })),
-    queue: queue.map((work) => ({ ...workResult(work, actor.id), editable: canReviewWork(actor, work, current) })),
+    queue: rows.filter((row) => !row.own),
   };
-}
-
-function assignedForWork(task, id, month) {
-  return assigneeIds(task).includes(id) && (!task.delivery ||
-    (task.delivery.assignees.includes(id) && task.delivery.completed.startsWith(month + "-")));
 }
 
 async function scopedWork(actor, ops, scope, id) {
@@ -98,81 +178,7 @@ async function scopedWork(actor, ops, scope, id) {
   return work;
 }
 
-export async function rateWork(actor, ops, scope, input, today) {
-  const work = await scopedWork(actor, ops, scope, input.id);
-  requireKpi(canReviewWork(actor, work, today.slice(0, 7)), "Only other people can rate work during its submission month.", 403);
-  requireKpi(validScore(input.score), "Select 1 to 5 stars.");
-  const comment = input.comment ?? "";
-  requireKpi(typeof comment === "string" && comment.length <= 500, "Keep feedback within 500 characters.");
-  // Encode email-based IDs as a safe Mongo field. Atomic replacement precludes
-  // duplicate votes and keeps simultaneous reviews by different peers intact.
-  const path = "reviews." + Buffer.from(actor.id).toString("base64url");
-  const result = await submissions(actor).updateOne({ _id: work._id, author: { $ne: actor.id }, month: today.slice(0, 7) },
-    { $set: { [path]: { by: actor.id, score: input.score, comment: comment.trim(), updatedAt: new Date() } } });
-  requireKpi(result.matchedCount, "The submission has changed. Refresh the page.", 409);
-}
-
-export async function submitWork(request, actor, ops, scope) {
-  requireKpi(canSubmitWork(actor.profile.designation, actor.profile.additionalDesignation), "Only designers and video editors can submit work.", 403);
-  requireKpi(request.headers.get("sec-fetch-site") !== "cross-site", "Invalid request.", 403);
-  requireKpi(request.headers.get("content-type")?.startsWith("multipart/form-data;") && request.headers.get("x-work-upload") === "1",
-    "Choose a file to submit.", 415);
-  const max = uploadLimit + 65536;
-  requireKpi(Number(request.headers.get("content-length")) <= max, "Files must total 40 MB or less.", 413);
-  // Bound the actual body too, including when the proxy strips Content-Length.
-  let received = 0;
-  const body = request.body?.pipeThrough(new TransformStream({ transform(chunk, controller) {
-    received += chunk.length;
-    requireKpi(received <= max, "Files must total 40 MB or less.", 413);
-    controller.enqueue(chunk);
-  } }));
-  let form;
-  try { form = await new Response(body, { headers: request.headers }).formData(); }
-  catch { throw new KpiError(received > max ? "Files must total 40 MB or less." : "Invalid upload.", received > max ? 413 : 400); }
-  const taskId = form.get("task");
-  const files = form.getAll("files");
-  requireKpi(typeof taskId === "string" && taskId.length <= 160 && files.length && files.length <= fileLimit &&
-    files.every((file) => typeof file !== "string" && file.size > 0) && files.reduce((n, file) => n + file.size, 0) <= uploadLimit,
-    "Choose 1 to 3 non-empty files, up to 40 MB combined.");
-  const now = new Date(), day = dhakaDate(now), month = day.slice(0, 7);
-  const task = await ops.tasks.findOne({ _id: taskId, ...active });
-  const project = task && await ops.projects.findOne({ _id: task.project, ...scope });
-  requireKpi(project && assignedForWork(task, actor.id, month), "Choose your own active task or a task completed this month.", 403);
-  if (task.status === "Completed" && !task.delivery) {
-    const event = await ops.project_events.findOne({ subject: "task:" + taskId, kind: "task-status", title: "Task moved to Completed" });
-    requireKpi(event && dhakaDate(event.createdAt).startsWith(month + "-"), "This task was not completed this month.");
-  }
-  const works = submissions(actor);
-  const _id = key(taskId, actor.id);
-  requireKpi(!await works.findOne({ _id }, { projection: { _id: 1 } }), "You have already submitted this task.", 409);
-  const metadata = [];
-  for (const file of files) {
-    const name = file.name.replace(/[\x00-\x1f\x7f/\\]/g, "_").trim();
-    const type = workFileType(name, Buffer.from(await file.slice(0, 32).arrayBuffer()));
-    requireKpi(name.length <= 150 && type, "Use a JPG, PNG, WebP, PDF, MP4 or WebM file with a matching extension.", 415);
-    metadata.push({ name, type, size: file.size });
-  }
-
-  const storage = bucket(actor);
-  const uploaded = [];
-  try {
-    for (const [index, file] of files.entries()) {
-      const stream = storage.openUploadStream(randomUUID());
-      uploaded.push(stream.id);
-      await pipeline(Readable.fromWeb(file.stream()), stream);
-      metadata[index].fileId = stream.id;
-    }
-    await works.insertOne({ _id, id: randomUUID(), author: actor.id, authorName: actor.name,
-      task: taskId, name: task.name, project: task.project, projectName: project.name,
-      day, month, createdAt: now, files: metadata, reviews: {} });
-  } catch (error) {
-    await Promise.allSettled(uploaded.map((id) => storage.delete(id)));
-    if (error.code === 11000) throw new KpiError("You have already submitted this task.", 409);
-    throw error;
-  }
-  return Response.json({ ok: true, month });
-}
-
+// The previous uploads remain available for preview, but are read-only.
 export async function getWorkFile(actor, ops, scope, query, range) {
   const work = await scopedWork(actor, ops, scope, query.get("kpiFile"));
   const index = Number(query.get("index"));

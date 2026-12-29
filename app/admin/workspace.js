@@ -6,7 +6,7 @@ import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from ".
 import { clockLabel, elapsedMs } from "../operations/task-time.mjs";
 import ProjectSetup from "./project-setup";
 import HomeTasks from "./home-tasks";
-import KpiPanel from "./kpi-panel";
+import KpiPanel, { TaskRatings } from "./kpi-panel";
 import { disableWorkspacePush } from "./push-client.mjs";
 import { AvatarStack, MemberPicker, ProjectDialog, GlobalTaskSearch } from "./project-controls";
 import { signOut } from "next-auth/react";
@@ -416,10 +416,15 @@ export default function Workspace() {
   const savedTime = new Map(taskTotals.map((item) => [item._id, item]));
   const previous = (id) => savedTime.get(id)?.personalMs || 0;
   const myTime = timer?.savedMs ?? previous(timer?.task);
+  const activeStarts = new Map();
+  for (const session of [...(data.activeSessions || []), ...(timer ? [timer] : [])]) {
+    if (!activeStarts.has(session.task)) activeStarts.set(session.task, []);
+    activeStarts.get(session.task).push(session.startedAt);
+  }
   const trackedTime = (id) => {
     const total = savedTime.get(id);
     const ms = total?.totalMs ?? (total?.minutes || 0) * 60000;
-    return timer?.task === id ? <TimerClock start={timer.startedAt} savedMs={ms} /> : clockLabel(ms);
+    return activeStarts.has(id) ? <TimerClock start={activeStarts.get(id)} savedMs={ms} /> : clockLabel(ms);
   };
   const managerOptions = [...employeeOptions, ...(!employeeOptions.some(([id]) => id === me.id) ? [[me.id, me.name]] : [])];
   const projectMembers = managerOptions.filter(([id]) => teamIds(project).includes(id));
@@ -703,6 +708,9 @@ export default function Workspace() {
                         </select></label>}
                       {taskDraft.status === "Changes Requested" && isAssigned(taskDraft) && <button className={styles.primary} onClick={() => moveTask(taskDraft, "In Revision")}>Start revision</button>}
                     </div>
+                    {["In Review", "Completed"].includes(taskDraft.status) &&
+                      (isAssigned(taskDraft) || (taskDraft.supervisor || project.manager) === me.id) &&
+                      <TaskRatings key={taskDraft._id} task={taskDraft._id} />}
                     <h3>Description</h3><p className={styles.taskDescription}>{taskDraft.detail}</p>
                     {taskDraft.revisions?.length > 0 && <section className={styles.revisionHistory}><h3>Revision feedback</h3>{[...taskDraft.revisions].reverse().map((entry, index) => <article key={entry.date + index}><strong>{entry.byName}</strong><time>{dhakaDateLabel(entry.date)}</time><p>{entry.note}</p></article>)}</section>}
                   </>}
@@ -725,6 +733,9 @@ export default function Workspace() {
                 dropTask(event.dataTransfer.getData("application/x-decors-task") || dragRef.current, status);
               }}><h3>{status}<span>{column.length}</span></h3><Rows items={column} empty="No tasks" render={(task) => {
                 const moves = statuses.filter((to) => taskTransition(task.status, to, canReviewTask(task), isAssigned(task)));
+                const activeCount = activeStarts.get(task._id)?.length || 0;
+                const running = timer?.task === task._id;
+                const otherTime = (savedTime.get(task._id)?.totalMs || 0) > previous(task._id) || activeCount > Number(running);
                 return <article data-dragged={dragId === task._id} draggable={moves.length > 0} onDragStart={(event) => {
                   if (!moves.length) { event.preventDefault(); return; }
                   event.dataTransfer.effectAllowed = "move";
@@ -748,9 +759,21 @@ export default function Workspace() {
                   </div>
                   <div className={styles.cardMeta}><span className={styles.priority} data-priority={task.priority}>{task.priority}</span><span className={styles.cardDue} data-overdue={task.deadline < today && task.status !== "Completed"}>{task.deadline || "No due date"}</span></div>
                   {task.revisions?.length > 0 && ["Changes Requested", "In Revision"].includes(task.status) && <p className={styles.cardRevision}>Revision feedback available</p>}
-                  <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} /><span className={styles.cardTime} title="Team time tracked / estimate">{trackedTime(task._id)}{task.estimate ? " / " + formatDuration(task.estimate) : ""}</span></div>
-                  {timer?.task === task._id ? <button className={styles.cardControl} disabled={busy} onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><span className={styles.liveDot} /><TimerClock start={timer.startedAt} savedMs={myTime} /> Stop</button> :
-                    (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} disabled={busy} onClick={() => submit({ action: "startTimer", task: task._id })}><Icon name="Attendance" /> {previous(task._id) ? "Resume " + clockLabel(previous(task._id)) : "Start timer"}</button>}
+                  <div className={styles.cardBottom}><AvatarStack ids={assigneeIds(task)} nameOf={personName} />{task.estimate > 0 && <span className={styles.cardTime}>Est. {formatDuration(task.estimate)}</span>}</div>
+                  <div className={styles.timeStrip} data-running={activeCount > 0}>
+                    <div className={styles.trackedLabel}><Icon name="Attendance" /> Team time tracked
+                      {activeCount > 0 && <span><i className={styles.liveDot} />{activeCount} live</span>}
+                    </div>
+                    <div className={styles.clockRow}>
+                      <span className={styles.teamClock}>{trackedTime(task._id)}</span>
+                      {running ?
+                        <button className={styles.cardControl} disabled={busy} title="Stop and save your session" onClick={() => submit({ action: "stopTimer", startedAt: timer.startedAt })}><Icon name="Stop" /> Stop</button> :
+                        (isAssigned(task) || access.accounts) && task.status !== "Completed" && !timer && <button className={styles.cardControl} disabled={busy} title={"Your time: " + clockLabel(previous(task._id))} onClick={() => submit({ action: "startTimer", task: task._id })}>{previous(task._id) ? "Resume" : "Start timer"}</button>}
+                    </div>
+                  </div>
+                  {otherTime && (running || previous(task._id) > 0) && <div className={styles.personalTime}>
+                    Your time <span>{running ? <TimerClock start={timer.startedAt} savedMs={myTime} /> : clockLabel(previous(task._id))}</span>
+                  </div>}
                   {manages && <TaskControls task={task} edit={editTaskFromBoard} remove={deleteTask} />}
                   {moves.length > 0 && <select aria-label={"Move " + task.name} className={styles.cardMove} value="" onChange={(event) => moveTask(task, event.target.value)}>
                     <option value="" disabled>Move task</option>{moves.map((to) => <option key={to}>{to}</option>)}

@@ -1,35 +1,20 @@
 import { assigneeIds } from "./projects.mjs";
 import { dhakaDate } from "./rules.mjs";
 import { validScore } from "./feedback.mjs";
-import { attachmentPreviewType } from "./attachment-preview.mjs";
 
-export const uploadLimit = 40 * 1024 * 1024;
-export const fileLimit = 3;
-export const canSubmitWork = (designation, secondTitle) =>
+export const creativeRole = (designation, secondTitle) =>
   isCreativeTitle(designation) || isCreativeTitle(secondTitle);
 const isCreativeTitle = (designation) =>
   /^(?:graphics? designer|designer|video editor)$/i.test(String(designation || "").trim());
 
-export function workFileType(name, bytes) {
-  if (/\.(jpg|jpeg|png|webp|pdf)$/i.test(name)) return attachmentPreviewType(name, bytes);
-  if (/\.mp4$/i.test(name) && bytes.length >= 12 && bytes.toString("ascii", 4, 8) === "ftyp") return "video/mp4";
-  if (/\.webm$/i.test(name) && bytes.length >= 8 && bytes.readUInt32BE(0) === 0x1a45dfa3) return "video/webm";
-  return null;
-}
-
-export function canReviewWork(actor, work, month) {
-  // Project access is checked by the caller on every read and write.
-  return work.author !== actor.id && work.month === month;
-}
-
-// One score per reviewer, one vote per submission in the monthly result.
-// Never include employee IDs or the raw rating map in a client response.
+// One score per reviewer, one vote per rated task in the monthly result.
+// Keep reviewer identities and storage handles out of client responses.
 export function workResult(work, viewer) {
   const votes = Object.values(work.reviews || {}).filter((review) => validScore(review.score));
   const own = votes.find((review) => review.by === viewer);
   return {
     id: work.id, name: work.name, project: work.projectName, day: work.day,
-    files: work.files.map(({ name, type, size }) => ({ name, type, size })),
+    files: (work.files || []).map(({ name, type, size }) => ({ name, type, size })),
     average: votes.length ? votes.reduce((n, row) => n + row.score, 0) / votes.length : null,
     count: votes.length,
     ...(viewer === work.author

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Readable, Writable } from "node:stream";
+import { Readable } from "node:stream";
 import { GridFSBucket } from "mongodb";
 import { designations } from "../app/operations/employee.mjs";
 import { taskStatusEvent } from "../app/operations/projects.mjs";
 import { permissions, statuses } from "../app/operations/rules.mjs";
 import { readWorkspaceLocation, workspaceLocationSearch } from "../app/operations/workspace-location.mjs";
-import { canSubmitWork, deliverySummary, deliveryUpdate, qualitySummary, reviewHistory,
-  uploadLimit, workFileType, workResult } from "../app/operations/kpis.mjs";
-import { getWorkFile, kpiView, rateWork, submitWork } from "../app/operations/kpi-store.mjs";
+import { creativeRole, deliverySummary, deliveryUpdate, qualitySummary, reviewHistory,
+  workResult } from "../app/operations/kpis.mjs";
+import { getWorkFile, kpiView } from "../app/operations/kpi-store.mjs";
 
 const today = "2026-12-27", month = "2026-12";
 const sample = { _id: "one", id: "sample", author: "creator", authorName: "Artist", files: [], project: "project", month, reviews: {} };
@@ -27,11 +27,11 @@ test("KPI navigation survives reload without opening People to employees", () =>
   assert.equal(readWorkspaceLocation("?page=people", access).tab, "Home");
 });
 
-test("upload eligibility is specific to both creative designations, not managers or other roles", () => {
-  assert.deepEqual(designations.filter(canSubmitWork), ["Graphics Designer", "Video Editor"]);
-  assert.equal(canSubmitWork("Graphic Designer"), true);
-  assert.equal(canSubmitWork("Designer"), true);
-  for (const title of ["Creative Director", "HR", "admin", "Design", null, ""]) assert.equal(canSubmitWork(title), false);
+test("rating eligibility is specific to both creative designations, not managers or other roles", () => {
+  assert.deepEqual(designations.filter(creativeRole), ["Graphics Designer", "Video Editor"]);
+  assert.equal(creativeRole("Graphic Designer"), true);
+  assert.equal(creativeRole("Designer"), true);
+  for (const title of ["Creative Director", "HR", "admin", "Design", null, ""]) assert.equal(creativeRole(title), false);
 });
 
 test("monthly quality gives equal weight to reviewed tasks and excludes unrated ones", () => {
@@ -92,33 +92,6 @@ test("legacy task history uses the last review event and Dhaka midnight, not edi
   assert.equal(result.entries[0].submitted, "2026-12-11");
 });
 
-test("only authenticated teammates may rate once per month, never themselves", async () => {
-  const work = structuredClone(sample);
-  const records = { findOne: async () => work, async updateOne(filter, change) {
-    assert.equal(filter.month, month);
-    for (const [field, value] of Object.entries(change.$set)) {
-      assert.match(field, /^reviews\.[a-zA-Z0-9_-]+$/);
-      work.reviews[field.slice(8)] = value;
-    }
-    return { matchedCount: 1 };
-  } };
-  const ops = { projects: { findOne: async (filter) => filter.members === "peer" && filter._id === "project" } };
-  const rate = (id, score, day = today, member = true, comment = "") =>
-    rateWork({ ...actor(id), db: { collection: () => records } }, ops, member ? scope : { members: "outsider" },
-      { id: sample.id, score, comment, author: "forged", reviewer: "forged" }, day);
-  await assert.rejects(rate("creator", 5), isStatus(403));
-  await assert.rejects(rate("peer", 5, "2027-01-01"), isStatus(403));
-  await assert.rejects(rate("outsider", 3, today, false), isStatus(403));
-  for (const bad of [0, -1, 2.5, "3", 6, {}, null]) await assert.rejects(rate("peer", bad), isStatus(400));
-  await assert.rejects(rate("peer", 3, today, true, "x".repeat(501)), isStatus(400));
-  await rate("peer@example.com", 2);
-  await rate("peer@example.com", 5);
-  await rate("peer2", 3);
-  assert.equal(workResult(work, "creator").count, 2);
-  assert.equal(workResult(work, "creator").average, 4);
-  assert.equal(workResult(work, "peer@example.com").myScore, 5);
-});
-
 test("directory and personal reports are restricted to the employee and HR or admin", async () => {
   const cursor = (rows) => ({ sort() { return this; }, async toArray() { return rows; } });
   const reports = [{ ...sample, reviews: { one: { score: 4, by: "peer", comment: "Good" } } }];
@@ -142,64 +115,15 @@ test("directory and personal reports are restricted to the employee and HR or ad
   }
 });
 
-test("file checks reject active content, spoofed extensions and invalid video headers", () => {
-  assert.equal(workFileType("image.jpg", Buffer.from("<script>")), null);
-  assert.equal(workFileType("image.svg", Buffer.from("<svg>")), null);
-  assert.equal(workFileType("showreel.mp4", Buffer.from("1234ftypisom")), "video/mp4");
-  assert.equal(workFileType("file.webm", Buffer.from("not video")), null);
-  assert.equal(workFileType("brief.pdf", Buffer.from("%PDF-1.4")), "application/pdf");
-});
-
-function upload(name = "Artwork.pdf", taskId = task._id) {
-  const body = new FormData();
-  body.set("task", taskId);
-  body.set("files", new Blob(["%PDF-1.4\nexample"]), name);
-  return new Request("https://example.test/api/admin/operations/?submitWork", {
-    method: "POST", headers: { "X-Work-Upload": "1" }, body,
+test("previous KPI files retain scoped range previews without accepting new uploads", async (t) => {
+  const bytes = Buffer.from("1234ftypisom");
+  t.mock.method(GridFSBucket.prototype, "openDownloadStream", (id, { start, end }) => {
+    assert.equal(id, "clip");
+    return Readable.from([bytes.subarray(start, end)]);
   });
-}
-
-test("multipart uploads reject wrong roles, non-assignees, excessive content and duplicate tasks", async () => {
-  const person = actor("creator"), db = { collection() { return { findOne: async () => sample }; } };
-  const ops = { tasks: { findOne: async () => task }, projects: { findOne: async () => ({ _id: task.project }) } };
-  await assert.rejects(submitWork(upload(), actor("creator", "Copywriter"), ops, scope), isStatus(403));
-  await assert.rejects(submitWork(upload(), actor("peer"), ops, scope), isStatus(403));
-  const big = upload(); big.headers.set("content-length", String(uploadLimit + 100000));
-  await assert.rejects(submitWork(big, person, ops, scope), isStatus(413));
-  const cross = upload(); cross.headers.set("sec-fetch-site", "cross-site");
-  await assert.rejects(submitWork(cross, person, ops, scope), isStatus(403));
-  await assert.rejects(submitWork(upload(), { ...person, db }, ops, scope), isStatus(409));
-  const fresh = { ...person, db: { collection: () => ({ findOne: async () => null }) } };
-  await assert.rejects(submitWork(upload("bad.jpg"), fresh, ops, scope), isStatus(415));
-});
-
-test("multi-file upload, scoped video range downloads and duplicate race cleanup", async (t) => {
-  const stored = new Map();
-  let saved, duplicate = false;
-  t.mock.method(GridFSBucket.prototype, "openUploadStream", () => {
-    const chunks = [];
-    const out = new Writable({ write(chunk, enc, done) { chunks.push(chunk); done(); },
-      final(done) { stored.set(out.id, Buffer.concat(chunks)); done(); } });
-    out.id = String(stored.size); return out;
-  });
-  t.mock.method(GridFSBucket.prototype, "delete", async (id) => stored.delete(id));
-  t.mock.method(GridFSBucket.prototype, "openDownloadStream", (id, { start, end }) => Readable.from([stored.get(id).subarray(start, end)]));
-  const works = { findOne: async (filter) => filter.id === sample.id ? saved : null,
-    async insertOne(record) {
-      if (duplicate) throw Object.assign(new Error("Duplicate"), { code: 11000 });
-      saved = record;
-    } };
-  const person = { ...actor("creator"), db: { collection: () => works } };
-  const ops = { tasks: { findOne: async () => task }, projects: { findOne: async (filter) => filter.members === "peer" ? { _id: task.project } : null } };
-  const body = new FormData();
-  body.append("task", task._id);
-  body.append("files", new Blob(["%PDF-1.4\nexample"]), "Art.pdf");
-  body.append("files", new Blob(["1234ftypisom"]), "Showreel.mp4");
-  const request = new Request("https://example.test/", { method: "POST", headers: { "x-work-upload": "1" }, body });
-  assert.ok((await submitWork(request, person, ops, scope)).ok);
-  assert.equal(stored.size, 2);
-  assert.equal(saved.author, "creator");
-  assert.equal(saved.files[1].type, "video/mp4");
+  const saved = { ...sample, files: [{}, { fileId: "clip", name: "Showreel.mp4", size: bytes.length, type: "video/mp4" }] };
+  const person = { ...actor("creator"), db: { collection: () => ({ findOne: async () => saved }) } };
+  const ops = { projects: { findOne: async (filter) => filter.members === "peer" && filter._id === task.project } };
   const url = query("kpiFile=sample&index=1");
   await assert.rejects(getWorkFile(person, ops, {}, url, null), isStatus(403));
   const video = await getWorkFile(person, ops, scope, url, "bytes=4-7");
@@ -208,7 +132,4 @@ test("multi-file upload, scoped video range downloads and duplicate race cleanup
   assert.equal(await video.text(), "ftyp");
   const invalid = await getWorkFile(person, ops, scope, url, "bytes=30-");
   assert.equal(invalid.status, 416);
-  duplicate = true;
-  await assert.rejects(submitWork(upload(), person, ops, scope), isStatus(409));
-  assert.equal(stored.size, 2);
 });

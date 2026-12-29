@@ -19,6 +19,8 @@ export function taskTimePipeline(projectIds, user, task = null) {
 }
 
 export function elapsedMs(start, savedMs, now) {
+  // Team clocks add every open session, but include the saved total only once.
+  if (Array.isArray(start)) return start.reduce((sum, session) => sum + elapsedMs(session, 0, now), savedMs || 0);
   const began = Date.parse(start);
   const live = Number.isFinite(began) ? Math.max(0, now - began) : 0;
   return (savedMs || 0) + live;

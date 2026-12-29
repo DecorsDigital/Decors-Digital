@@ -97,7 +97,7 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
               <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save assignments">
                 <DepartmentFields key={JSON.stringify([person.designation, person.additionalDesignation, ...staffDepartments(person)])} person={person} />
               </Form>
-              <p>Only designers and video editors can submit work. This does not change other workspace permissions.</p>
+              <p>Assigned designers and video editors receive task ratings for their work quality KPI. This does not change workspace permissions.</p>
             </Expandable>}
             {access.accounts && person.isActive && <Expandable title="Update employee ID"><Form action="setEmployeeId" keepValues submit={(values) => submit({ ...values, user: person._id })} label="Save employee ID">
               <Field name="employeeId" label="Employee ID" defaultValue={person.employeeId} pattern="[A-Za-z0-9][A-Za-z0-9-]*" maxLength={40} />

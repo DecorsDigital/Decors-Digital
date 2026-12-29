@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import MessageReactions from "./message-reactions";
 import { Icon } from "./workspace-ui";
 import { showDesktopAlert, withDeadline } from "./desktop-alerts.mjs";
 import LinkedText from "./linked-text";
@@ -547,6 +548,7 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
             <button type="button" title={"Download " + message.attachment.name} aria-label={"Download " + message.attachment.name}
               onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name })}><Icon name="Download" /></button>
           </div>}
+          <MessageReactions message={message} channel={channel} room={room} refresh={refresh} />
         </div>
       </article>)}
     </div>

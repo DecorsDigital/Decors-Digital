@@ -3,7 +3,7 @@ import test from "node:test";
 import { assignments, staffDepartments, departments, designations } from "../app/operations/employee.mjs";
 import { requestChange, decideChange } from "../app/operations/profile-review.mjs";
 import { permissions } from "../app/operations/rules.mjs";
-import { canSubmitWork } from "../app/operations/kpis.mjs";
+import { creativeRole } from "../app/operations/kpis.mjs";
 import { normalizeUsername } from "../app/operations/username.mjs";
 import { linkParts } from "../app/operations/links.mjs";
 import { listRequisitions, decisionFilter, pageSize, requisitionStatuses } from "../app/operations/requisitions.mjs";
@@ -62,8 +62,8 @@ test("legacy primary department still works and a second department and title do
   assert.equal(assignments({ ...input, extraDepartments: "IT" }), null);
   assert.equal(assignments({ ...input, additionalDesignation: person.designation }), null);
   assert.equal(assignments({ ...input, additionalDesignation: "admin" }), null);
-  assert.equal(canSubmitWork(designations[0], "Video Editor"), true);
-  assert.equal(canSubmitWork(designations[0], "HR"), false);
+  assert.equal(creativeRole(designations[0], "Video Editor"), true);
+  assert.equal(creativeRole(designations[0], "HR"), false);
 });
 
 test("profile changes remain locked until an administrator approves the exact proposal", async () => {

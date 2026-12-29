@@ -1,0 +1,7 @@
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
+.reactions button[type="button"] { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 30px; margin: 0; gap: 4px; padding: 3px 6px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; color: var(--muted); }
+.reactions button[type="button"]:first-child { border-color: transparent; background: transparent; }
+.reactions button[type="button"]:is([aria-pressed="true"], [aria-expanded="true"], :hover) { background: var(--hover); border-color: var(--selection); color: var(--selection); }
+.reactions button span { font-size: 16px; line-height: 1.2; }
+.reactions small { color: var(--bad-ink); }
+@media (pointer: coarse) { .reactions button[type="button"] { min-height: 36px; min-width: 36px; } }

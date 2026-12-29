@@ -4,7 +4,6 @@ import { useCallback, useRef, useState } from "react";
 import { Icon } from "./workspace-ui";
 import { Stars } from "./feedback-panels";
 import { useLiveRefresh } from "./live-sync";
-import { fileLimit, uploadLimit } from "../operations/kpis.mjs";
 import styles from "./workspace.module.css";
 import s from "./kpi-panel.module.css";
 
@@ -14,7 +13,6 @@ const monthLabel = (value) => new Date(value + "-01T00:00:00Z").toLocaleDateStri
 
 async function request(url, init) {
   const response = await fetch(endpoint + url, { ...init, cache: "no-store" });
-  if (response.status === 413) throw new Error("Upload too large. Try a smaller export.");
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw new Error(data?.message || "Could not reach the workspace. Please try again.");
   return data;
@@ -29,7 +27,7 @@ function Summary({ quality, delivery }) {
           <strong>{quality.score === null ? "Not rated" : quality.score.toFixed(2)}{quality.score !== null && <small> / 5</small>}</strong>
           {quality.score !== null && <Stars score={quality.score} />}
         </div>
-        <p>{quality.rated} of {quality.total} submissions rated · {quality.reviews} {quality.reviews === 1 ? "review" : "reviews"}</p>
+        <p>{quality.rated} of {quality.total} tasks rated · {quality.reviews} {quality.reviews === 1 ? "review" : "reviews"}</p>
       </div>
     </section>
     <section className={styles.panel}>
@@ -43,30 +41,6 @@ function Summary({ quality, delivery }) {
       </div>
     </section>
   </div>;
-}
-
-function WorkUpload({ options, onSave, busy }) {
-  const [error, setError] = useState("");
-  if (!options.length) return <p className={styles.muted}>No assigned tasks available. Each task accepts one submission per creator.</p>;
-  return <form className={s.upload} onSubmit={async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const files = form.getAll("files");
-    if (files.length > fileLimit || files.some((file) => !file.size) || files.reduce((n, file) => n + file.size, 0) > uploadLimit) {
-      setError("Choose up to 3 non-empty files, 40 MB combined."); return;
-    }
-    setError("");
-    await onSave("?submitWork", { headers: { "X-Work-Upload": "1" }, body: form }, "Work submitted for review.");
-  }}>
-    <label>Assigned task<select name="task" required defaultValue="">
-      <option value="" disabled>Select a task</option>
-      {options.map((task) => <option key={task.id} value={task.id}>{task.project} / {task.name}</option>)}
-    </select></label>
-    <label>Attachments<input type="file" name="files" required multiple accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.webm" /></label>
-    <small>Up to 3 files, 40 MB total. JPG, PNG, WebP, PDF, MP4 or WebM. Submit the final version once per task.</small>
-    {error && <p role="alert">{error}</p>}
-    <button type="submit" className={styles.primary} disabled={busy}>{busy ? "Uploading…" : "Submit for review"}</button>
-  </form>;
 }
 
 function Files({ row }) {
@@ -91,18 +65,19 @@ function Files({ row }) {
 
 function Review({ row, onSave, busy }) {
   const [draft, setDraft] = useState(null);
+  const label = row.author + " on " + row.name;
   const score = draft?.score ?? row.myScore;
   const comment = draft?.comment ?? row.myComment;
   const changed = score !== row.myScore || comment !== row.myComment;
-  if (!row.editable) return <p>{score ? "Your rating: " + score + "/5" : "Reviews closed"}</p>;
+  if (!row.editable) return <p>{score ? "Your rating: " + score + "/5" : "Ratings closed"}</p>;
   return <form className={s.review} onSubmit={async (event) => {
     event.preventDefault();
     if (await onSave("", { headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rateWork", id: row.id, score, comment }) }, "Review saved.")) setDraft(null);
+      body: JSON.stringify({ action: "rateTask", task: row.task, employee: row.employee, score, comment }) }, "Rating saved.")) setDraft(null);
   }}>
     <div className={s.flex}>
-      <Stars label={"Rate " + row.name} score={score} onChange={(value) => setDraft({ score: value, comment })} />
-      <small>{score ? score + " / 5" : "Rate this work"}</small>
+      <Stars label={"Rate " + label} score={score} onChange={(value) => setDraft({ score: value, comment })} />
+      <small>{score ? score + " / 5" : "Choose a rating"}</small>
     </div>
     {(draft || !row.myScore) && <>
       <label>Feedback (optional)<textarea value={comment} maxLength={500} rows={2} placeholder="What worked well? What could be improved?"
@@ -114,14 +89,14 @@ function Review({ row, onSave, busy }) {
 }
 
 function WorkList({ items, reviewing, closed, onSave, busy }) {
-  if (!items.length) return <p className={s.empty}>{reviewing ? "No other work was shared in your projects this month." : "No work submitted this month."}</p>;
+  if (!items.length) return <p className={s.empty}>{reviewing ? "No assigned tasks to rate this month." : "No tasks to show for this month."}</p>;
   return <div>{items.map((row) => <article className={s.sample} key={row.id}>
     <div className={s.flex}>
       <div><strong>{row.name}</strong><p>{[row.author, row.project, day(row.day)].filter(Boolean).join(" · ")}</p></div>
       {!reviewing && (row.average === null ? <small>{closed ? "Not rated" : "Awaiting ratings"}</small> :
         <div className={s.flex}><Stars score={row.average} /><strong>{row.average.toFixed(2)} / 5</strong><small>{row.count} {row.count === 1 ? "rating" : "ratings"}</small></div>)}
     </div>
-    <Files row={row} />
+    {row.files.length > 0 && <Files row={row} />}
     {reviewing ? <Review row={row} onSave={onSave} busy={busy} /> :
       row.feedback.length > 0 && <details><summary>Feedback ({row.feedback.length})</summary>
         {row.feedback.map((note, index) => <p key={index}>{note}</p>)}</details>}
@@ -142,12 +117,58 @@ function DeliveryList({ delivery }) {
   </div>;
 }
 
+export function TaskRatings({ task }) {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+  const version = useRef(0);
+  const refresh = useCallback(async () => {
+    const token = ++version.current;
+    try {
+      const result = await request("?taskRatings=" + encodeURIComponent(task));
+      if (token === version.current) { setRows(result); setError(""); }
+    } catch (failure) {
+      if (token === version.current) setError(failure.message);
+    }
+  }, [task]);
+  useLiveRefresh(refresh, 15000);
+  const save = async (url, config, success) => {
+    setSaving(true); setError(""); setNotice("");
+    try {
+      await request(url, { ...config, method: "POST" });
+      setNotice(success);
+      await refresh();
+      return true;
+    } catch (failure) { setError(failure.message); return false; }
+    finally { setSaving(false); }
+  };
+  if (!error && !rows?.length) return null;
+  return <section className={s.section} aria-label="Task ratings">
+    <div className={s.taskRatings}>
+      <h3>Task ratings</h3>
+      {error && <p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>}
+      {notice && <p className={styles.feedbackDone} role="status">{notice}</p>}
+      {rows?.map((row) => <div key={row.employee} className={s.person}>
+        {row.own ? <>
+          <strong>Your work</strong>
+          {row.average === null ? <small>Not yet rated</small> :
+            <div className={s.flex}><Stars score={row.average} /><strong>{row.average.toFixed(2)} / 5</strong><small>{row.count} {row.count === 1 ? "rating" : "ratings"}</small></div>}
+          {row.feedback.map((comment, index) => <p key={index}>{comment}</p>)}
+        </> : <>
+          <strong>{row.author}</strong>
+          <Review row={row} busy={saving} onSave={save} />
+        </>}
+      </div>)}
+    </div>
+  </section>;
+}
+
 export default function KpiPanel({ today, me, peopleAccess }) {
   const current = today.slice(0, 7);
   const [month, setMonth] = useState(current);
   const [employee, setEmployee] = useState("");
   const [view, setView] = useState("work");
-  const [upload, setUpload] = useState(false);
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -168,13 +189,13 @@ export default function KpiPanel({ today, me, peopleAccess }) {
   useLiveRefresh(refresh, 15000, Boolean(month && month <= current && month >= "2000-01"));
   const reset = () => {
     version.current++;
-    setNotice(""); setError(""); setUpload(false); setView("work");
+    setNotice(""); setError(""); setView("work");
   };
   const save = async (url, config, success) => {
     setSaving(true); setError(""); setNotice("");
     try {
       await request(url, { ...config, method: "POST" });
-      setNotice(success); setUpload(false);
+      setNotice(success);
       await refresh();
       return true;
     } catch (failure) { setError(failure.message); return false; }
@@ -193,30 +214,24 @@ export default function KpiPanel({ today, me, peopleAccess }) {
         <label>Report month<input type="month" max={current} min="2000-01" value={month} disabled={saving}
           onChange={(e) => { reset(); setMonth(e.target.value); }} /></label>
       </div>
-      {data?.eligible && month === current && <button type="button" className={styles.primary} aria-expanded={upload} disabled={saving}
-        onClick={() => { setUpload(!upload); setError(""); setNotice(""); }}><Icon name={upload ? "Back" : "Plus"} />{upload ? "Cancel" : "Submit work"}</button>}
     </div>
     {error && <p className={styles.alert} role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>}
     {notice && <p className={styles.feedbackDone} role="status"><Icon name="Check" /> {notice}</p>}
     {!month || month > current || month < "2000-01" ? <p>Select the current month or an earlier month.</p> :
     !data ? (!error && <p role="status">Loading monthly results…</p>) : <>
-      {upload && data.eligible && month === current && <div className={styles.panel}>
-        <div className={styles.panelBody}><WorkUpload options={data.options} onSave={save} busy={saving} /></div>
-      </div>}
       <Summary quality={data.quality} delivery={data.delivery} />
       <section className={styles.panel}>
         <header className={s.nav}>
           <div className={styles.segment} aria-label="KPI details">
-            {[["work", "Submissions"], ...(data.mine ? [["reviews", "Review work" + (queueCount ? " (" + queueCount + ")" : "")]] : []), ["deadlines", "Delivery"]].map(([id, label]) =>
+            {[["work", "Task ratings"], ...(data.mine ? [["reviews", "Rate tasks" + (queueCount ? " (" + queueCount + ")" : "")]] : []), ["deadlines", "Delivery"]].map(([id, label]) =>
               <button key={id} type="button" aria-pressed={id === view} onClick={() => { setView(id); setNotice(""); }}>{label}</button>)}
           </div>
           <small>{monthLabel(month)} · {current === month ? "In progress" : "Reviews closed"}</small>
         </header>
         {view === "deadlines" ? <DeliveryList delivery={data.delivery} /> : <>
-          <p className={s.helper}>{view === "reviews" ? (month !== current ? "Reviews for this month are closed." : "Rate your teammates’ work from 1 to 5. You can edit your rating until month-end. Creators see comments without your name.") :
-            data.mine && !data.eligible && !data.work.length ?
-              "Designers and video editors can submit work. Open Review work to rate your teammates’ submissions, or Delivery to check your deadlines." :
-            "Each rated task counts equally. Unrated submissions are excluded. Project teammates and administrators can review work until month-end, Dhaka time."}</p>
+          <p className={s.helper}>{view === "reviews" ?
+            (month !== current ? "Ratings close at the end of each month." : "Rate the designers and editors you work with on assigned tasks in review or completed. You can update your rating until month-end.") :
+            "Ratings come directly from tasks. Each rated task counts equally. Unrated tasks do not lower the average."}</p>
           <WorkList key={key + view} items={view === "reviews" ? data.queue : data.work} reviewing={view === "reviews"} closed={month !== current} onSave={save} busy={saving} />
         </>}
       </section>

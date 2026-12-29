@@ -1,5 +1,6 @@
 import { taskTimePipeline } from "../../../operations/task-time.mjs";
-import { KpiError, getWorkFile, kpiView, rateWork, submitWork } from "../../../operations/kpi-store.mjs";
+import { messageView, reactionUpdate } from "../../../operations/reactions.mjs";
+import { KpiError, getWorkFile, kpiView, rateTask, taskRatings } from "../../../operations/kpi-store.mjs";
 import { deliveryUpdate } from "../../../operations/kpis.mjs";
 import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
 import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients, mealManagementFeedback } from "../../../operations/feedback.mjs";
@@ -199,7 +200,7 @@ async function conversationHistory(actor, ops, query) {
     await ops.message_reads.updateOne({ _id: JSON.stringify([actor.id, channel, room]) },
       { $max: { through: rows[0].createdAt }, $setOnInsert: { user: actor.id, channel, room } }, { upsert: true });
   }
-  return rows;
+  return rows.map((row) => messageView(row, actor.id));
 }
 
 async function attendanceHistory(actor, employee) {
@@ -228,7 +229,7 @@ async function snapshot(actor, request) {
   }
   const recent = (collection, query, limit = 100, options) => collection.find(query, options).sort({ createdAt: -1, _id: -1 }).limit(limit).toArray();
   const projectIds = projects.map((project) => project._id);
-  const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals, officePolicy] = await Promise.all([
+  const [attendance, requests, clients, tasks, people, payroll, messages, settings, timeEntries, timer, pendingTime, balances, taskTotals, activeSessions, officePolicy] = await Promise.all([
     recent(ops.attendance, { user: id }, 200),
     recent(ops.requests, { type: { $ne: "Requisition" }, ...(!access.people ? { user: id } : {}) }),
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
@@ -244,6 +245,8 @@ async function snapshot(actor, request) {
     access.accounts ? ops.time_entries.countDocuments({ status: "Pending" }) : 0,
     ops.leave_balances.find({ year: dhakaDate(new Date()).slice(0, 4), ...(access.people ? {} : { user: id }) }).limit(200).toArray(),
     ops.time_entries.aggregate(taskTimePipeline(projectIds, id)).toArray(),
+    ops.timers.find({ project: { $in: projectIds }, _id: { $ne: id } },
+      { projection: { _id: 0, task: 1, startedAt: 1 } }).toArray(),
     ops.settings.findOne({ _id: "office-network" }),
   ]);
   // A timer can outlive the recent-project window. Only fetch its owner's
@@ -267,7 +270,7 @@ async function snapshot(actor, request) {
     ? JSON.parse(unseal(ownBankRecord.privateDetails, "bank:" + id).toString("utf8")) : null;
   const currentIp = requestIp(request);
   return { me: { id, employeeId: actor.profile.workspaceAccount ? employeeId(actor.profile) : undefined, detailReview: actor.profile.detailReview, name: actor.name, username: actor.profile.username, role: actor.role, email: actor.profile.email, designation: actor.profile.designation, department: actor.profile.department, departments: actor.profile.departments, additionalDesignation: actor.profile.additionalDesignation, joined: actor.profile.joined, phone: actor.profile.phone, address: actor.profile.address, emergencyContact: actor.profile.emergencyContact }, access, today: dhakaDate(new Date()),
-    attendance, requests, clients, projects, tasks, people: people.map((person) => access.people ? { ...person, employeeId: employeeId(person) } : person), payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, bankProfiles, ownBankDetails,
+    attendance, requests, clients, projects, tasks, people: people.map((person) => access.people ? { ...person, employeeId: employeeId(person) } : person), payroll, messages, settings, balances, timeEntries, timer, pendingTime, taskTotals, activeSessions, bankProfiles, ownBankDetails,
     officeNetwork: { enabled: Boolean(officePolicy?.enabled), allowed: canClock(officePolicy, currentIp), ...(access.accounts
       ? { ips: officePolicy?.ips || [], currentIp } : {}) } };
 }
@@ -372,8 +375,8 @@ async function mutate(request, actor) {
       check(saved.matchedCount, "Request administrator approval before changing your username.");
       break;
     }
-    case "rateWork":
-      await rateWork(actor, ops, projectScope(actor), input, today);
+    case "rateTask":
+      await rateTask(actor, ops, projectScope(actor), input, today);
       break;
     case "setDesignation": {
       check(access.people && key() !== id);
@@ -1085,6 +1088,15 @@ async function mutate(request, actor) {
         "Cache-Control": "private, no-store",
       } });
     }
+    case "reactMessage": {
+      const filter = await conversationFilter(actor, ops, field(input.channel), input.room);
+      const change = reactionUpdate(id, input.reaction);
+      check(change, "Choose a valid reaction.", 400);
+      // Keep room authorization in the write, including both DM participants.
+      const result = await ops.messages.updateOne({ _id: key(), ...filter }, change);
+      check(result.matchedCount, "Message unavailable.", 404);
+      break;
+    }
     case "message": {
       check(input.channel !== "direct", "Choose a direct-message recipient.", 400);
       const room = input.channel ? await conversationFilter(actor, ops, input.channel, input.room) : null;
@@ -1129,7 +1141,7 @@ async function handle(request, write) {
     const actor = await context(request);
     if (write) {
       if (new URL(request.url).searchParams.has("submitWork")) {
-        return await submitWork(request, actor, collections(actor.db), projectScope(actor));
+        throw new KpiError("Rate the assigned task directly instead of uploading work.", 410);
       }
       const response = await mutate(request, actor);
       if (response) return response;
@@ -1144,7 +1156,8 @@ async function handle(request, write) {
       check(!status || requisitionStatuses.includes(status), "Choose a valid requisition status.", 400);
       check(Number.isInteger(page) && page >= 0 && page <= 100000, "Choose a valid page.", 400);
       result = await listRequisitions(actor, ops.requests, status, page);
-    } else if (query.has("kpis")) result = await kpiView(actor, ops, projectScope(actor), query, dhakaDate(new Date()));
+    } else if (query.has("taskRatings")) result = await taskRatings(actor, ops, projectScope(actor), query.get("taskRatings"), dhakaDate(new Date()));
+    else if (query.has("kpis")) result = await kpiView(actor, ops, projectScope(actor), query, dhakaDate(new Date()));
     else if (query.has("pushKey")) result = { publicKey: (await pushKeys(actor.db)).publicKey };
     else if (query.has("messagesUnread")) result = await messageUnread(actor, ops);
     else if (query.has("searchTasks")) {
