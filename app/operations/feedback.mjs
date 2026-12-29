@@ -34,20 +34,23 @@ export function mentionRecipients(body, ids, candidates, channel) {
   return { all, recipients: candidates.filter((person) => all || (selected.has(person._id) && mentionedName(body, person.name))).map(({ _id, name }) => ({ id: _id, name })) };
 }
 
-// Meal operators can only see anonymous, meal-specific aggregates and suggestions.
-// The aggregate threshold matches the existing administrator rating report.
+// Show participation immediately. Do not send scores or suggestions from a
+// small group to the browser, even when the viewer is an administrator.
+export const mealPrivacyMinimum = 3;
 export async function mealManagementFeedback(access, ops) {
   if (!access.manageMeals) return null;
   const groups = await ops.feedback.aggregate([
     { $match: { category: "meal" } },
     { $group: { _id: "$period", count: { $sum: 1 }, average: { $avg: "$score" } } },
-    { $match: { count: { $gte: 3 } } },
     { $sort: { _id: -1 } },
     { $limit: 30 },
   ]).toArray();
-  const rows = groups.map(({ _id, count, average }) => ({ period: _id, count, average }));
-  const comments = rows.length ? await ops.feedback.find({
-    category: "meal", period: { $in: rows.map((row) => row.period) }, comment: { $ne: "" },
+  const rows = groups.map(({ _id, count, average }) => ({
+    period: _id, count, average: count >= mealPrivacyMinimum ? average : null,
+  }));
+  const periods = rows.filter((row) => row.count >= mealPrivacyMinimum).map((row) => row.period);
+  const comments = periods.length ? await ops.feedback.find({
+    category: "meal", period: { $in: periods }, comment: { $ne: "" },
   }, { projection: { _id: 0, period: 1, comment: 1 } }).limit(300).toArray() : [];
   return { rows, comments };
 }

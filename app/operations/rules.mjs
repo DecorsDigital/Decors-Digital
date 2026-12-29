@@ -4,10 +4,17 @@ export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction"
 export const datedRequestTypes = ["Leave", "WFH", "Overtime"];
 export const ratingFields = [["culture", "Work culture"], ["meal", "Meal quality"], ["balance", "Work-life balance"]];
 
-export function permissions(role) {
+// A meal assignment is independent of the workspace role. Existing Office
+// Operators keep access by default, but an explicit revocation overrides it.
+export function hasMealAccess(role, mealManager) {
+  return role === "admin" || (roles.includes(role) &&
+    (mealManager === true || (role === "office-operator" && mealManager !== false)));
+}
+
+export function permissions(role, mealManager) {
   return {
     accounts: role === "admin",
-    manageMeals: role === "admin" || role === "office-operator",
+    manageMeals: hasMealAccess(role, mealManager),
     people: role === "admin" || role === "hr",
     payroll: ["admin", "hr", "finance"].includes(role),
     pay: ["admin", "finance"].includes(role),
@@ -16,14 +23,16 @@ export function permissions(role) {
   };
 }
 
-// Only ordinary employee accounts can be assigned the dedicated role, so an
-// allocation cannot silently remove existing HR, finance or project privileges.
-export function officeOperatorAssignment(enabled) {
+// Keep the update allowlisted, even if the request includes other account fields.
+export function mealAssignment(enabled) {
   if (typeof enabled !== "boolean") return null;
   return {
-    from: enabled ? "employee" : "office-operator",
-    to: enabled ? "office-operator" : "employee",
-    activeOnly: enabled,
+    filter: {
+      workspaceAccount: true, workspaceRole: { $in: roles.filter((role) => role !== "admin") },
+      registrationStatus: { $nin: ["pending", "declined"] },
+      ...(enabled ? { isActive: true } : {}),
+    },
+    changes: { mealManager: enabled },
   };
 }
 

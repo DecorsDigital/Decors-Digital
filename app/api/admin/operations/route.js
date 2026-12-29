@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, officeOperatorAssignment, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, permissions, mealAssignment, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -98,7 +98,7 @@ async function context(request) {
     check(profile && roles.includes(profile.workspaceRole) && profile.workspaceRole !== "admin");
   }
   const role = profile.workspaceRole;
-  return { id, role, name: profile.name, access: permissions(role), users, db, client, profile, sessionExpiry: Number(token.exp) * 1000 };
+  return { id, role, name: profile.name, access: permissions(role, profile.mealManager), users, db, client, profile, sessionExpiry: Number(token.exp) * 1000 };
 }
 
 function collections(db) {
@@ -168,11 +168,15 @@ async function feedbackView(actor, ops) {
   const today = dhakaDate(new Date());
   const submitted = Object.fromEntries(feedbackCategories.map(({ id }) => [id, feedbackSubmitted(actor.profile, id, today)]));
   if (!actor.access.accounts) return { today, submitted };
+  const monthly = feedbackCategories.filter(({ id }) => id !== "meal");
+  const meals = await mealManagementFeedback(actor.access, ops);
   const rows = await ops.feedback.aggregate([
+    { $match: { category: { $in: monthly.map(({ id }) => id) } } },
     { $group: { _id: { category: "$category", period: "$period" }, count: { $sum: 1 }, average: { $avg: "$score" } } },
     { $match: { count: { $gte: 3 } } }, { $sort: { "_id.period": -1 } }, { $limit: 180 },
   ]).toArray();
-  const summary = Object.fromEntries(feedbackCategories.map(({ id }) => [id, rows.filter((row) => row._id.category === id).slice(0, id === "meal" ? 30 : 12).map((row) => ({ period: row._id.period, count: row.count, average: row.average }))]));
+  const summary = Object.fromEntries(monthly.map(({ id }) => [id, rows.filter((row) => row._id.category === id).slice(0, 12).map((row) => ({ period: row._id.period, count: row.count, average: row.average }))]));
+  summary.meal = meals.rows;
   // Keep old culture scores accessible, without reinterpreting prior meal/balance scores as new categories.
   const legacy = await ops.ratings.aggregate([
     { $group: { _id: "$month", count: { $sum: 1 }, average: { $avg: "$culture" }, meal: { $avg: "$meal" }, balance: { $avg: "$balance" } } },
@@ -185,8 +189,9 @@ async function feedbackView(actor, ops) {
     else summary.culture.push({ period: row._id, count: row.count, average: row.average });
   }
   summary.culture.sort((a, b) => b.period.localeCompare(a.period));
-  const comments = await ops.feedback.find({ $or: feedbackCategories.map(({ id }) => ({ category: id, period: { $in: rows.filter((row) => row._id.category === id).map((row) => row._id.period) } })), comment: { $ne: "" } },
+  const comments = await ops.feedback.find({ $or: monthly.map(({ id }) => ({ category: id, period: { $in: rows.filter((row) => row._id.category === id).map((row) => row._id.period) } })), comment: { $ne: "" } },
     { projection: { _id: 0, category: 1, period: 1, comment: 1 } }).limit(300).toArray();
+  comments.push(...meals.comments.map((entry) => ({ ...entry, category: "meal" })));
   const legacyComments = legacy.length ? await ops.ratings.find({ month: { $in: legacy.map((row) => row._id) }, comment: { $ne: "" } }, { projection: { _id: 0, month: 1, comment: 1 } }).limit(300).toArray() : [];
   return { today, submitted, summary, comments, legacy, legacyComments };
 }
@@ -235,7 +240,7 @@ async function snapshot(actor, request) {
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
     recent(ops.tasks, { ...activeRecord, project: { $in: projects.map((p) => p._id) } }, 500),
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
-      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, username: 1, department: 1, departments: 1, additionalDesignation: 1, joined: 1, employeeId: 1, ...(access.accounts ? { detailReview: 1 } : {}), emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
+      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, username: 1, department: 1, departments: 1, additionalDesignation: 1, joined: 1, employeeId: 1, ...(access.accounts ? { detailReview: 1, mealManager: 1 } : {}), emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
     recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0, privateInvoicePdf: 0, invoiceBankSnapshot: 0 } }),
     recent(ops.messages, { participants: id }, 150, { projection: { sender: 1, senderName: 1, participants: 1 } }),
@@ -399,7 +404,7 @@ async function mutate(request, actor) {
       break;
     }
     case "saveMealMenu": {
-      check(access.manageMeals, "Only administrators and assigned Office Operators can manage meals.");
+      check(access.manageMeals, "Only administrators and designated meal managers can manage meals.");
       const start = date(input.start);
       check(start === weekStart(start), "Choose a Sunday to start the week.", 400);
       check(input.days && typeof input.days === "object" && !Array.isArray(input.days), "Enter a weekly menu.", 400);
@@ -575,15 +580,12 @@ async function mutate(request, actor) {
     case "markInboxRead":
       await markInboxRead(actor, ops, field(input.target, 400));
       break;
-    case "setOfficeOperator": {
-      check(access.accounts, "Only an administrator can assign or revoke the Office Operator role.");
-      const assignment = officeOperatorAssignment(input.enabled);
-      check(assignment, "Choose whether to assign or revoke the Office Operator role.", 400);
-      await update(users, {
-        _id: key(), workspaceAccount: true, workspaceRole: assignment.from,
-        registrationStatus: { $nin: ["pending", "declined"] },
-        ...(assignment.activeOnly ? { isActive: true } : {}),
-      }, { workspaceRole: assignment.to });
+    case "setOfficeOperator": // Older People panels use this action for meal delegation.
+    case "setMealManager": {
+      check(access.accounts, "Only an administrator can change meal management access.");
+      const assignment = mealAssignment(input.enabled);
+      check(assignment, "Choose whether to grant or revoke meal management access.", 400);
+      await update(users, { _id: key(), ...assignment.filter }, assignment.changes);
       break;
     }
     case "createAccount": {

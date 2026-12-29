@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useCallback, useState } from "react";
-import { feedbackCategories, isMealDay, menuDays, shiftDay, weekStart } from "../operations/feedback.mjs";
+import { feedbackCategories, mealPrivacyMinimum, isMealDay, menuDays, shiftDay, weekStart } from "../operations/feedback.mjs";
 import { Icon } from "./workspace-ui";
 import { useLiveRefresh } from "./live-sync";
 import styles from "./workspace.module.css";
@@ -23,7 +23,7 @@ function RatingForm({ category, submit, busy, onSaved }) {
   const [comment, setComment] = useState("");
   return <form className={styles.ratingForm} onSubmit={async (event) => {
     event.preventDefault();
-    if (await submit({ action: "rateFeedback", category: category.id, score, comment })) { onSaved?.(); setScore(0); setComment(""); }
+    if (await submit({ action: "rateFeedback", category: category.id, score, comment })) { onSaved?.(score); setScore(0); setComment(""); }
   }}>
     <p>{category.prompt}</p>
     <Stars score={score} onChange={setScore} label={category.label + " rating"} />
@@ -35,20 +35,30 @@ function RatingForm({ category, submit, busy, onSaved }) {
 function Card({ category, children }) {
   return <section className={styles.panel}><header className={styles.panelHeading}><h2 className={styles.iconHeading}><Icon name={category.icon} />{category.label}</h2></header><div className={styles.panelBody}>{children}</div></section>;
 }
+function MealReceipt({ day, score }) {
+  return <div role="status">
+    <p className={styles.feedbackDone}><Icon name="Check" /> Meal rating saved for {displayDay(day)}.</p>
+    {score && <div className={styles.ratingAverage}><Stars score={score} /><strong>Your rating: {score} / 5</strong></div>}
+  </div>;
+}
+
 function FeedbackTable({ rows, comments, category }) {
   return <div className={styles.feedbackTableWrap}><table className={styles.feedbackTable}><thead><tr><th>{category.id === "meal" ? "Date" : "Month"}</th><th>Average rating</th><th>Responses</th></tr></thead>
-    <tbody>{rows.length ? rows.map((row) => <tr key={row.period}><td>{row.period.length === 10 ? displayDay(row.period) : row.period}</td><td><div className={styles.ratingAverage}><Stars score={row.average} /><strong>{row.average.toFixed(1)}</strong></div></td><td>{row.count}</td></tr>) : <tr><td colSpan={3} className={styles.muted}>No period has at least 3 responses yet.</td></tr>}</tbody></table>
+    <tbody>{rows.length ? rows.map((row) => <tr key={row.period}><td>{row.period.length === 10 ? displayDay(row.period) : row.period}</td><td>
+      {row.average == null ? <span className={styles.muted}>{mealPrivacyMinimum - row.count} more needed</span> :
+        <div className={styles.ratingAverage}><Stars score={row.average} /><strong>{row.average.toFixed(1)}</strong></div>}
+    </td><td>{row.count}</td></tr>) : <tr><td colSpan={3} className={styles.muted}>{category.id === "meal" ? "No meal ratings yet." : "No period has at least 3 responses yet."}</td></tr>}</tbody></table>
     {comments.length > 0 && <details className={styles.feedbackComments}><summary>Improvement suggestions ({comments.length})</summary>{comments.map((entry, i) => <article key={i}><small>{entry.period}</small><p>{entry.comment}</p></article>)}</details>}
   </div>;
 }
 export function Ratings({ data, admin, submit, busy, openMeals, refresh }) {
   if (!data) return <p role="status">Loading feedback…</p>;
   return <>
-    <p className={styles.muted}>{admin ? "Anonymous summaries are shown only after at least three employees respond in the same period." : "Your ratings are anonymous. Avoid including names or identifying details in suggestions."}</p>
+    <p className={styles.muted}>{admin ? "Meal response counts appear immediately. Averages and suggestions are only shared after three responses in the same period." : "Your ratings are anonymous. Avoid including names or identifying details in suggestions."}</p>
     <div className={admin ? styles.feedbackStack : styles.feedbackGrid}>
       {feedbackCategories.map((category) => <Card key={category.id} category={category}>
         {admin ? <FeedbackTable category={category} rows={data.summary?.[category.id] || []} comments={(data.comments || []).filter((row) => row.category === category.id)} /> :
-          category.id === "meal" ? <><p>Rate today's meal in the separate meal planner.</p><button type="button" onClick={openMeals}><Icon name="Meals" /> Open meals <Icon name="Arrow" /></button></> :
+          category.id === "meal" ? <>{data.submitted?.meal ? <MealReceipt day={data.today} /> : <p>{isMealDay(data.today) ? "Rate today’s meal in the meal planner." : "Meal ratings are open Sunday through Thursday."}</p>}<button type="button" onClick={openMeals}><Icon name="Meals" /> Open meals <Icon name="Arrow" /></button></> :
           data.submitted?.[category.id] ? <p className={styles.feedbackDone}><Icon name="Check" /> Submitted for this month.</p> :
           <RatingForm category={category} submit={submit} busy={busy} onSaved={refresh} />}
       </Card>)}
@@ -59,6 +69,8 @@ export function Ratings({ data, admin, submit, busy, openMeals, refresh }) {
 export function Meals({ today, canManage, canRate, submit, busy }) {
   const [start, setStart] = useState(() => weekStart(today));
   const [view, setView] = useState(null);
+  // Keep the exact score in this view only. Anonymous feedback has no user ID.
+  const [receipt, setReceipt] = useState(null);
   const [draft, setDraft] = useState({});
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -102,12 +114,18 @@ export function Meals({ today, canManage, canRate, submit, busy }) {
     {canManage && data?.management && <section className={styles.panel}>
       <header className={styles.panelHeading}><h2 className={styles.iconHeading}><Icon name="Rating" /> Meal quality feedback</h2></header>
       <div className={styles.panelBody}>
-        <p className={styles.muted}>Anonymous results appear after at least three responses on a meal day.</p>
+        <p className={styles.muted}>Response counts appear immediately. Averages and suggestions appear after three responses on the same day.</p>
         <FeedbackTable category={feedbackCategories[2]} rows={data.management.rows} comments={data.management.comments} />
       </div>
     </section>}
     {canRate && currentWeek && <Card category={feedbackCategories[2]}>
-      {!isMealDay(today) ? <p>Meal ratings are open Sunday through Thursday.</p> : !data ? <p>Loading today's feedback…</p> : data.submitted ? <p className={styles.feedbackDone}><Icon name="Check" /> Today's meal rating has been submitted.</p> : <RatingForm key={today} category={feedbackCategories[2]} submit={submit} busy={busy} onSaved={refresh} />}
+      {!isMealDay(today) ? <p>Meal ratings are open Sunday through Thursday.</p> :
+        receipt?.day === today || (data?.today === today && data.submitted) ? <MealReceipt day={today} score={receipt?.day === today ? receipt.score : null} /> :
+        !data || data.today !== today ? <p>Loading today's feedback…</p> :
+        <RatingForm key={today} category={feedbackCategories[2]} submit={submit} busy={busy} onSaved={(score) => {
+          setReceipt({ day: today, score });
+          void refresh();
+        }} />}
     </Card>}
   </>;
 }

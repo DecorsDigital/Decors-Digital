@@ -361,15 +361,25 @@ test("existing attendance needs its current revision and preserves a recorded ch
   assert.equal(review.manualAttendance.previous.status, "Late");
 });
 
-test("meal management is restricted to administrators and assigned Office Operators", async () => {
-  const { roles, permissions, officeOperatorAssignment } = await import("../app/operations/rules.mjs");
-  assert.ok(roles.includes("office-operator"));
-  for (const role of roles) assert.equal(permissions(role).manageMeals, ["admin", "office-operator"].includes(role), role);
-  const operator = permissions("office-operator");
-  for (const permission of ["accounts", "people", "payroll", "pay", "finance", "projects"]) assert.equal(operator[permission], false, permission);
-  assert.deepEqual(officeOperatorAssignment(true), { from: "employee", to: "office-operator", activeOnly: true });
-  assert.deepEqual(officeOperatorAssignment(false), { from: "office-operator", to: "employee", activeOnly: false });
-  assert.equal(officeOperatorAssignment("true"), null);
+test("meal delegation changes just meal access, not the underlying role or other permissions", async () => {
+  const { roles, mealAssignment } = await import("../app/operations/rules.mjs");
+  for (const role of roles) {
+    const base = permissions(role);
+    assert.equal(base.manageMeals, ["admin", "office-operator"].includes(role), role);
+    assert.deepEqual(permissions(role, true), { ...base, manageMeals: true });
+    assert.deepEqual(permissions(role, false), { ...base, manageMeals: role === "admin" });
+  }
+  assert.equal(permissions("employee", "true").manageMeals, false);
+  assert.equal(permissions("unknown", true).manageMeals, false);
+  for (const enabled of [true, false]) {
+    const { filter, changes } = mealAssignment(enabled);
+    assert.deepEqual(changes, { mealManager: enabled });
+    assert.deepEqual(filter.workspaceRole.$in, roles.filter((role) => role !== "admin"));
+    assert.equal(filter.workspaceAccount, true);
+    assert.deepEqual(filter.registrationStatus.$nin, ["pending", "declined"]);
+    assert.equal(filter.isActive, enabled ? true : undefined);
+  }
+  for (const value of ["true", null, undefined, 0, {}]) assert.equal(mealAssignment(value), null);
 });
 
 test("meal feedback is private to meal managers and never includes other rating categories or identities", async () => {
@@ -380,9 +390,13 @@ test("meal feedback is private to meal managers and never includes other rating 
     aggregate(pipeline) {
       calls++;
       assert.deepEqual(pipeline[0], { $match: { category: "meal" } });
-      assert.ok(pipeline.some((stage) => stage.$match?.count?.$gte === 3));
+      assert.ok(!pipeline.some((stage) => stage.$match?.count));
       assert.ok(pipeline.some((stage) => stage.$limit === 30));
-      return { toArray: async () => [{ _id: "2026-12-21", count: 3, average: 4 }] };
+      return { toArray: async () => [
+        { _id: "2026-12-23", count: 1, average: 2 },
+        { _id: "2026-12-22", count: 2, average: 3.5 },
+        { _id: "2026-12-21", count: 3, average: 4 },
+      ] };
     },
     find(query, options) {
       calls++;
@@ -395,10 +409,26 @@ test("meal feedback is private to meal managers and never includes other rating 
   for (const role of ["employee", "hr", "finance", "project-manager"]) assert.equal(await mealManagementFeedback(permissions(role), ops), null);
   assert.equal(calls, 0);
   for (const role of ["admin", "office-operator"]) assert.deepEqual(await mealManagementFeedback(permissions(role), ops), {
-    rows: [{ period: "2026-12-21", count: 3, average: 4 }],
+    rows: [
+      { period: "2026-12-23", count: 1, average: null },
+      { period: "2026-12-22", count: 2, average: null },
+      { period: "2026-12-21", count: 3, average: 4 },
+    ],
     comments: [{ period: "2026-12-21", comment: "More vegetables" }],
   });
   assert.equal(calls, 4);
+});
+
+test("a first meal vote creates a visible count but does not query private suggestions", async () => {
+  const { mealManagementFeedback } = await import("../app/operations/feedback.mjs");
+  const ops = { feedback: {
+    aggregate: () => ({ toArray: async () => [{ _id: "2026-12-30", count: 1, average: 5 }] }),
+    find: () => assert.fail("Small groups cannot publish comments"),
+  } };
+  assert.deepEqual(await mealManagementFeedback(permissions("project-manager", true), ops), {
+    rows: [{ period: "2026-12-30", count: 1, average: null }], comments: [],
+  });
+  assert.equal(await mealManagementFeedback(permissions("office-operator", false), ops), null);
 });
 
 import { readWorkspaceLocation, workspaceLocationSearch, workspaceTabs } from "../app/operations/workspace-location.mjs";

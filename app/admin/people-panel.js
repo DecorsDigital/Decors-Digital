@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Icon } from "./workspace-ui";
 import { Panel, Expandable, Rows, Field, Form } from "./workspace-forms";
+import { hasMealAccess } from "../operations/rules.mjs";
 import { staffDepartments, staffTitles } from "../operations/employee.mjs";
 import { reviewSections, sectionLabels } from "../operations/employee.mjs";
 import DepartmentFields from "./department-fields";
@@ -31,7 +32,7 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
       ({ _id: person._id + ":" + section, person, section, review: person.detailReview[section] }))) : [];
   const results = directory.filter((person) =>
     (!department || staffDepartments(person).includes(department)) && (!status || accountState(person) === status) &&
-    [person.name, person.username, person.email, person.employeeId, staffTitles(person), roleNames[person.workspaceRole], ...staffDepartments(person)]
+    [person.name, person.username, person.email, person.employeeId, staffTitles(person), roleNames[person.workspaceRole], access.accounts && hasMealAccess(person.workspaceRole, person.mealManager) ? "Meal manager" : "", ...staffDepartments(person)]
       .join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   return <>
     <div className={s.navigation}>
@@ -92,7 +93,7 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
             <Icon name="Arrow" />
           </summary>
           <div className={s.manage}>
-            <p>{roleNames[person.workspaceRole]} · Joined {person.joined || "date not set"}{person.username && " · Login: " + person.username}</p>
+            <p>{roleNames[person.workspaceRole]}{access.accounts && hasMealAccess(person.workspaceRole, person.mealManager) && " · Meal manager"} · Joined {person.joined || "date not set"}{person.username && " · Login: " + person.username}</p>
             {access.people && person.isActive && person._id !== me.id && person.detailReview?.profile?.status !== "Pending" && <Expandable title="Roles and departments">
               <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save assignments">
                 <DepartmentFields key={JSON.stringify([person.designation, person.additionalDesignation, ...staffDepartments(person)])} person={person} />
@@ -106,13 +107,14 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
             {(person.phone || person.address || person.emergencyContact) && <details><summary>Contact details</summary><p>{person.phone}</p><p>{person.address}</p><p>{person.emergencyContact}</p></details>}
             {access.accounts && person.registrationStatus !== "declined" && <div className={styles.actions}>
               <button onClick={() => submit({ action: "setAccountActive", id: person._id, active: !person.isActive })}>{person.isActive ? "Deactivate" : "Reactivate"}</button>
-              {((person.isActive && person.workspaceRole === "employee") || person.workspaceRole === "office-operator") && <button type="button"
+              {(person.isActive || hasMealAccess(person.workspaceRole, person.mealManager)) && <button type="button" disabled={busy}
                 onClick={() => {
-                  const enabled = person.workspaceRole !== "office-operator";
-                  confirmAction(enabled ? "Assign Office Operator?" : "Revoke Office Operator?",
-                    enabled ? person.name + " will be able to publish weekly meal menus and review anonymous meal feedback. Other administrative permissions remain restricted." : person.name + " will return to the Employee role and lose meal management access.",
-                    enabled ? "Assign role" : "Revoke role", () => submit({ action: "setOfficeOperator", id: person._id, enabled }));
-                }}><Icon name="Meals" />{person.workspaceRole === "office-operator" ? "Revoke Office Operator" : "Assign Office Operator"}</button>}
+                  const enabled = !hasMealAccess(person.workspaceRole, person.mealManager);
+                  confirmAction(enabled ? "Grant meal management?" : "Revoke meal management?",
+                    person.name + (enabled ? " will be able to publish menus and review anonymous meal feedback." : " will lose access to menu editing and anonymous meal reports.") +
+                    " Their " + roleNames[person.workspaceRole] + " role and other permissions will not change.",
+                    enabled ? "Grant access" : "Revoke access", () => submit({ action: "setMealManager", id: person._id, enabled }));
+                }}><Icon name="Meals" />{hasMealAccess(person.workspaceRole, person.mealManager) ? "Revoke meal management" : "Grant meal management"}</button>}
               {person.isActive && !person.emailVerifiedAt && <button onClick={() => confirmAction("Mark email verified?", "Confirm you independently verified this employee’s work email.", "Mark verified", () => submit({ action: "verifyEmail", id: person._id }))}>Mark email verified</button>}
               {person.emailVerifiedAt && <span>Work email verified</span>}
             </div>}
