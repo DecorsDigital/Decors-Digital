@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workspacePermissions, taskTransition, statuses } from "../app/operations/rules.mjs";
+import { workspacePermissions, staffAccessChanges, taskTransition, statuses } from "../app/operations/rules.mjs";
+import { managesProject, canCreateTask, canStartProjectFor, taskFitsTeam, taskReviewer } from "../app/operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation } from "../app/operations/workspace-location.mjs";
 import { noticeAudience, noticeScope } from "../app/operations/announcements.mjs";
 import { employmentFields, monthlyTarget, teamSummary, groupLeaders, staffAction, staffRead } from "../app/operations/staff-hub.mjs";
@@ -126,4 +127,63 @@ test("status uses check-ins, approved leave and active tasks rather than countin
   const rows = teamSummary([{_id:"a"},{_id:"b"}], [{user:"a",checkIn:now}], [{user:"b"}],
     [{ ...task, status:"In Review", deadline:"2026-12-29" },{ ...task, status:"Completed" }],today);
   assert.deepEqual(rows.map((r) => [r.state,r.open,r.review,r.overdue]),[["Checked in",1,1,1],["On leave",1,1,1]]);
+});
+
+const sharedBoard = { _id: "brief", manager: "lead", members: ["a", "b"] };
+const delegated = (level) => {
+  const change = staffAccessChanges({ permission: "projectAccess", level });
+  return { id: "a", access: workspacePermissions("employee", change) };
+};
+
+test("an administrator can grant, narrow and revoke creation independently of existing duties", () => {
+  const person = { workspaceRole: "employee", mealManager: true, teamReport: true };
+  for (const level of ["projects", "tasks", "assigned"]) {
+    Object.assign(person, staffAccessChanges({ permission: "projectAccess", level, workspaceRole: "admin" }));
+    const access = workspacePermissions(person.workspaceRole, person);
+    assert.equal(access.projects, level === "projects");
+    assert.equal(access.createTasks, level !== "assigned");
+    assert.equal(access.managedTeam, level === "projects");
+    assert(access.manageMeals && access.teamReport);
+    assert(!access.people && !access.accounts && !access.finance && !access.payroll);
+  }
+  assert.deepEqual(staffAccessChanges({permission:"teamReport",enabled:true,projectTools:true}),{teamReport:true});
+  assert.deepEqual(staffAccessChanges({permission:"projectTools",enabled:false}),{projectTools:false,taskTools:false});
+  for (const input of [{permission:"workspaceRole",enabled:true},{permission:"taskTools",enabled:true},
+    {permission:"projectAccess",level:"admin"},{permission:"projectTools",enabled:"true"}]) {
+    assert.equal(staffAccessChanges(input), null);
+  }
+});
+
+test("both delegation levels can add tasks only on their own teams, without manager controls", () => {
+  for (const actor of [delegated("tasks"), delegated("projects"),
+    { id: "a", access: workspacePermissions("employee", {projectTools:true}) },
+    { id: "a", access: workspacePermissions("project-manager", {}) }]) {
+    assert(canCreateTask(sharedBoard, actor));
+    assert(!managesProject(sharedBoard, actor));
+    assert(!taskReviewer({assignees:["b"]},sharedBoard,actor));
+    assert(!canCreateTask({...sharedBoard,members:["b"]},actor));
+    assert(!canCreateTask({...sharedBoard,deletedAt:new Date()},actor));
+    assert(!canCreateTask(null,actor));
+  }
+  assert(taskFitsTeam({assignees:["a","b"]},sharedBoard));
+  assert(!taskFitsTeam({assignees:["other"]},sharedBoard));
+  assert(!canCreateTask(sharedBoard,user));
+  assert(!canCreateTask(sharedBoard,delegated("assigned")));
+  for (const actor of [{ ...user, id:"lead" },{ id:"admin",access:workspacePermissions("admin",{}) }]) {
+    assert(canCreateTask(sharedBoard,actor) && managesProject(sharedBoard,actor));
+  }
+});
+
+test("project grants reuse owned or assigned clients, not unrelated clients", async () => {
+  const actor = delegated("projects");
+  const client = { _id: "north", owner: "admin" };
+  const shared = async (id) => id === client._id;
+  const unexpected = () => assert.fail("unnecessary lookup");
+  assert(await canStartProjectFor(client, actor, shared));
+  assert(await canStartProjectFor({...client,owner:"a"}, actor, unexpected));
+  assert(!await canStartProjectFor({...client,_id:"private"}, actor, shared));
+  assert(!await canStartProjectFor(null,actor,unexpected));
+  assert(!await canStartProjectFor(client, delegated("tasks"), unexpected));
+  assert(!await canStartProjectFor(client, user, unexpected));
+  assert(await canStartProjectFor(client, {id:"root",access:workspacePermissions("admin",{})}, unexpected));
 });

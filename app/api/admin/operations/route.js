@@ -20,7 +20,7 @@ import { markInboxRead, messageScope, workspaceInbox, reviewEventId } from "../.
 import { pushKeys, subscribeWorkspacePush, unsubscribeWorkspacePush, deliverWorkspacePush } from "../../../operations/web-push.mjs";
 import { HR_MAILBOX, workspaceMailConfigured } from "../../../operations/mail-settings.mjs";
 import { announcementMail, salaryPaidMail, sendWorkspaceMail, workspaceOrigin } from "../../../operations/mail";
-import { assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern, taskStatusEvent } from "../../../operations/projects.mjs";
+import { canCreateTask, canStartProjectFor, managesProject, assigneeIds, assignmentIds, teamIds, taskFitsTeam, taskReviewer, taskSearchPattern, taskStatusEvent } from "../../../operations/projects.mjs";
 import { minutes } from "../../../operations/activity.mjs";
 import { payslip, PAYSLIP_TEMPLATE } from "../../../operations/payslip";
 import bcrypt from "bcryptjs";
@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import clientPromise from "../../../utils/mongodb";
-import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, workspacePermissions, mealAssignment, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
+import { datedRequestTypes, dhakaDate, firstAttendanceCorrectionDay, payrollTransition, workspacePermissions, staffAccessChanges, mealAssignment, requestTypes, roles, statuses, taskTransition } from "../../../operations/rules.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -242,7 +242,7 @@ async function snapshot(actor, request) {
     recent(ops.clients, access.projects ? { $or: [...(access.accounts ? [{}] : [{ owner: id }]), { _id: { $in: projects.map((p) => p.client) } }] } : { _id: { $in: projects.map((p) => p.client) } }),
     recent(ops.tasks, { ...activeRecord, project: { $in: projects.map((p) => p._id) } }, 500),
     users.find({ workspaceAccount: true, ...(!access.people ? { isActive: true } : !access.accounts ? { $or: [{ isActive: true }, { registrationStatus: "pending" }] } : {}) },
-      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, username: 1, department: 1, departments: 1, additionalDesignation: 1, joined: 1, employeeId: 1, joiningDesignation: 1, ...(access.accounts ? { detailReview: 1, mealManager: 1, projectTools: 1, teamReport: 1 } : {}), emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
+      { projection: { name: 1, designation: 1, isActive: 1, ...(access.people ? { workspaceRole: 1, email: 1, username: 1, department: 1, departments: 1, additionalDesignation: 1, joined: 1, employeeId: 1, joiningDesignation: 1, ...(access.accounts ? { detailReview: 1, mealManager: 1, projectTools: 1, taskTools: 1, teamReport: 1 } : {}), emailVerifiedAt: 1, registrationStatus: 1, phone: 1, address: 1, emergencyContact: 1 } : {}) } })
       .sort({ name: 1 }).limit(200).toArray(),
     recent(ops.payroll, access.payroll ? {} : { user: id, status: { $in: ["Approved", "Paid"] } }, 100, { projection: { invoicePdf: 0, privateInvoicePdf: 0, invoiceBankSnapshot: 0 } }),
     recent(ops.messages, { participants: id }, 150, { projection: { sender: 1, senderName: 1, participants: 1 } }),
@@ -601,9 +601,9 @@ async function mutate(request, actor) {
     }
     case "setStaffAccess": {
       check(access.accounts);
-      check(["projectTools", "teamReport"].includes(input.permission) && typeof input.enabled === "boolean", "Choose a valid permission.", 400);
-      await update(users, { _id: key(), workspaceAccount: true, isActive: true, workspaceRole: { $in: roles.filter((role) => role !== "admin") } },
-        { [input.permission]: input.enabled });
+      const changes = staffAccessChanges(input);
+      check(changes, "Choose a valid permission.", 400);
+      await update(users, { _id: key(), workspaceAccount: true, isActive: true, workspaceRole: { $in: roles.filter((role) => role !== "admin") } }, changes);
       break;
     }
     case "createAccount": {
@@ -826,8 +826,12 @@ async function mutate(request, actor) {
         await session.withTransaction(async () => {
           const old = editing ? await ops.projects.findOne({ _id: key(), ...manageProjectScope(actor) }, { session }) : null;
           check(!editing || old);
-          const client = await ops.clients.findOne({ _id: old?.client || field(input.client), ...(!editing && !access.accounts ? { owner: id } : {}) }, { session });
-          check(client);
+          const client = await ops.clients.findOne({ _id: old?.client || field(input.client) }, { session });
+          // Editing cannot change the client. New projects may reuse an assigned
+          // client without exposing that client's other projects or conversations.
+          check(editing ? client : await canStartProjectFor(client, actor, (clientId) =>
+            ops.projects.findOne({ ...projectScope(actor), client: clientId }, { session, projection: { _id: 1 } })),
+            "Choose your own client or one from a project you belong to.");
           const members = memberList ?? old?.members ?? [];
           const manager = input.manager || old?.manager || id;
           if (!editing && access.managedTeam && actor.role !== "project-manager" && !access.accounts) {
@@ -869,8 +873,12 @@ async function mutate(request, actor) {
       const session = actor.client.startSession();
       try {
         await session.withTransaction(async () => {
-          const project = await ops.projects.findOne({ _id: field(input.project), ...manageProjectScope(actor) }, { session });
-          check(project);
+          const project = await ops.projects.findOne({ _id: field(input.project), ...projectScope(actor) }, { session });
+          if (input.action === "task") {
+            check(canCreateTask(project, actor), "You need task creation access and membership of this project.");
+          } else {
+            check(managesProject(project, actor), "Only the project manager or an administrator can edit tasks.");
+          }
           check(assignees.every((person) => teamIds(project).includes(person)), "Assign tasks only to members of this project.", 400);
           await Promise.all(assignees.map(async (person) => {
             // Legacy administrator accounts are not stored in the employee collection.

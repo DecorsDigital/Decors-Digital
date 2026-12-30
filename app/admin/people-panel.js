@@ -4,7 +4,7 @@ import { EmploymentRecord } from "./staff-hub";
 import { useState } from "react";
 import { Icon } from "./workspace-ui";
 import { Panel, Expandable, Rows, Field, Form } from "./workspace-forms";
-import { hasMealAccess } from "../operations/rules.mjs";
+import { hasMealAccess, permissions } from "../operations/rules.mjs";
 import { staffDepartments, staffTitles } from "../operations/employee.mjs";
 import { reviewSections, sectionLabels } from "../operations/employee.mjs";
 import DepartmentFields from "./department-fields";
@@ -20,6 +20,32 @@ export function ProposedChanges({ review, person }) {
   return <dl className={s.diff}>{Object.entries(labels).filter(([name]) => Object.hasOwn(review.proposed, name)).map(([name, label]) =>
     <div key={name}><dt>{label}</dt><dd><span>{show(name === "departments" ? staffDepartments(person) : person[name])}</span>
       <span aria-label="to">→</span><strong>{show(review.proposed[name])}</strong></dd></div>)}</dl>;
+}
+
+const projectLevels = {
+  assigned: ["Assigned work only", "can work on assigned tasks. They keep manager controls on projects they lead."],
+  tasks: ["Create tasks", "can add tasks to projects they belong to, but cannot create clients or projects."],
+  projects: ["Create projects and tasks", "can create clients and projects, use clients from existing projects and add tasks to projects they belong to."],
+};
+
+function ProjectAccess({ person, submit, confirmAction, busy }) {
+  const current = person.projectTools ? "projects" : person.taskTools ? "tasks" : "assigned";
+  const [level, setLevel] = useState(current);
+  if (permissions(person.workspaceRole).projects) {
+    return <p>Project and task creation are included in the {roleNames[person.workspaceRole]} role.</p>;
+  }
+  const review = () => confirmAction("Change project access?", person.name + " " + projectLevels[level][1] +
+    " Their workspace role will not change.", "Save access",
+    () => submit({ action: "setStaffAccess", id: person._id, permission: "projectAccess", level }));
+  return <div>
+    <div className={styles.form}>
+      <label>Project access<select value={level} onChange={(e) => setLevel(e.target.value)} disabled={busy}>
+        {Object.entries(projectLevels).map(([value, [title]]) => <option key={value} value={value}>{title}</option>)}
+      </select></label>
+      <button type="button" className={styles.primary} disabled={busy || level === current} onClick={review}>Save project access</button>
+    </div>
+    <p className={styles.muted}>{level !== current ? "After saving, " : ""}{person.name} {projectLevels[level][1]}</p>
+  </div>;
 }
 
 export default function PeoplePanel({ view, setView, people, access, me, submit, confirmAction, busy }) {
@@ -64,7 +90,7 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
     }} label="Create account">
             <Field name="name" label="Full name" /><Field name="email" label="Work email" type="email" />
             <DepartmentFields /><Field name="joined" label="Joining date" type="date" />
-            <Field name="role" label="Role" options={Object.entries(roleNames).filter(([role]) => role !== "admin")} />
+            <Field name="role" label="Workspace access role" options={Object.entries(roleNames).filter(([role]) => role !== "admin")} />
             <Field name="password" label="Initial password" type="password" minLength={12} maxLength={72} autoComplete="new-password" />
           </Form></Panel>}
     {view === "registrations" && <Panel title="Pending registrations"><Rows items={people.filter((person) => person.registrationStatus === "pending")} empty="No registrations waiting for review." render={(person) => <>
@@ -94,21 +120,17 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
             <Icon name="Arrow" />
           </summary>
           <div className={s.manage}>
-            <p>{roleNames[person.workspaceRole]}{access.accounts && hasMealAccess(person.workspaceRole, person.mealManager) && " · Meal manager"} · Joined {person.joined || "date not set"}{person.username && " · Login: " + person.username}</p>
+            <p>Workspace access: {roleNames[person.workspaceRole]}{access.accounts && hasMealAccess(person.workspaceRole, person.mealManager) && " · Meal manager"} · Joined {person.joined || "date not set"}{person.username && " · Login: " + person.username}</p>
             {access.people && person.isActive && <EmploymentRecord person={person} submit={submit} />}
             {access.people && person.isActive && person._id !== me.id && person.detailReview?.profile?.status !== "Pending" && <Expandable title="Roles and departments">
               <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save assignments">
                 <DepartmentFields key={JSON.stringify([person.designation, person.additionalDesignation, ...staffDepartments(person)])} person={person} />
               </Form>
-              <p>Assigned designers and video editors receive task ratings for their work quality KPI. This does not change workspace permissions.</p>
+              <p>Assigned designers and video editors receive task ratings for their work quality KPI. Job titles do not grant permissions. {access.accounts ? "Use Additional access below to grant project or task creation." : "An administrator can grant project or task creation separately."}</p>
             </Expandable>}
             {access.accounts && person.isActive && <Expandable title="Additional access">
-              <p>Give access without changing the employee’s role or department.</p>
-              {![ "project-manager", "social-media-manager" ].includes(person.workspaceRole) && <button type="button" disabled={busy}
-                onClick={() => confirmAction(person.projectTools ? "Remove project creation?" : "Grant project creation?",
-                  person.name + (person.projectTools ? " will no longer be able to create clients and projects. Existing project assignments remain." : " can create clients and projects, and manage tasks on projects they lead."),
-                  person.projectTools ? "Remove access" : "Grant access", () => submit({ action: "setStaffAccess", id: person._id, permission: "projectTools", enabled: !person.projectTools }))}>
-                {person.projectTools ? "Revoke project creation" : "Grant project creation"}</button>}
+              <ProjectAccess key={person._id + ":" + Boolean(person.projectTools) + ":" + Boolean(person.taskTools)}
+                person={person} submit={submit} confirmAction={confirmAction} busy={busy} />
               {person.workspaceRole !== "hr" && <button type="button" disabled={busy}
                 onClick={() => confirmAction(person.teamReport ? "Remove company team report?" : "Grant company team report?",
                   person.name + (person.teamReport ? " will lose the company-wide view." : " will see company-wide attendance status and task counts, not employee records or payroll."),

@@ -26,8 +26,23 @@ export function permissions(role, mealManager) {
 // Only trusted account fields can confer additional access, never job titles.
 export function workspacePermissions(role, profile) {
   const base = permissions(role, profile.mealManager);
-  return { ...base, projects: base.projects || profile.projectTools === true,
+  const projects = base.projects || profile.projectTools === true;
+  return { ...base, projects, createTasks: projects || profile.taskTools === true,
     teamReport: base.people || profile.teamReport === true, managedTeam: ["project-manager", "social-media-manager"].includes(role) || profile.projectTools === true };
+}
+
+// Task-only and project creation are mutually exclusive grant levels. Do not
+// overwrite a person's role, meal access or reporting rights when switching.
+export function staffAccessChanges(input) {
+  if (input.permission === "projectAccess") {
+    if (!["assigned", "tasks", "projects"].includes(input.level)) return null;
+    return { projectTools: input.level === "projects", taskTools: input.level === "tasks" };
+  }
+  if (typeof input.enabled !== "boolean") return null;
+  // Support People panels left open before the access selector shipped.
+  if (input.permission === "projectTools") return { projectTools: input.enabled, taskTools: false };
+  if (input.permission === "teamReport") return { teamReport: input.enabled };
+  return null;
 }
 
 // Keep the update allowlisted, even if the request includes other account fields.

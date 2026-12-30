@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
+import { canCreateTask, managesProject, assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTasks } from "../operations/projects.mjs";
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
 import { clockLabel, elapsedMs, timerBlockReason } from "../operations/task-time.mjs";
 import ProjectSetup from "./project-setup";
@@ -238,7 +238,7 @@ export default function Workspace() {
     if (next !== "People") setPeopleView("directory");
     if (next === "Overview") next = "Home";
     if (next === tab || (data && !workspaceTabs(data.access).includes(next))) return;
-    if (tab === "Projects") { setOpenedTask(""); setEditTask(false); }
+    if (tab === "Projects") { setOpenedTask(""); setEditTask(false); setProjectDialog(""); }
     setNavigation((previous) => [...previous, { tab, projectId, thread }].slice(-30));
     setTabState(next);
     setChatPopupProject("");
@@ -267,6 +267,7 @@ export default function Workspace() {
       setNavigation((previous) => [...previous, { tab, projectId: projectId || data?.projects[0]?._id, thread }].slice(-30));
     }
     setChatPopupProject("");
+    setProjectDialog("");
     focusProject.current = { project, task };
     setProjectId(project);
     setOpenedTask(task);
@@ -408,7 +409,8 @@ export default function Workspace() {
   const timerTasks = tasks.filter((task) => !timerBlockReason(task, viewer));
   const openedRecord = tasks.find((task) => task._id === openedTask);
   const project = projects.find((item) => item._id === (openedRecord?.project || projectId)) || projects[0];
-  const manages = project && (access.accounts || me.id === project.manager);
+  const manages = managesProject(project, viewer);
+  const canAddTask = canCreateTask(project, viewer);
   const priorContacts = [...new Map([...messageState.directContacts,
     ...messages.filter((item) => item.participants && item.sender !== me.id).map((item) => [item.sender, item.senderName])]
     .filter(([id]) => id !== me.id && !activePeople.some((person) => person._id === id))).entries()];
@@ -669,13 +671,16 @@ export default function Workspace() {
             </div>
             <div className={styles.actions}>
               {access.projects && <><button type="button" onClick={() => (setError(""), setProjectDialog("client"))}>New client</button><button type="button" onClick={() => (setError(""), setProjectDialog("project"))}><Icon name="Plus" /> New project</button></>}
-              {manages && <><button type="button" onClick={() => (setError(""), setProjectDialog("edit"))}><Icon name="Edit" /> Edit project</button><button className={styles.danger} type="button" onClick={deleteProject}><Icon name="Delete" /> Delete project</button><button className={styles.primary} type="button" onClick={() => (setError(""), setProjectDialog("task"))}><Icon name="Plus" /> New task</button></>}
+              {manages && <><button type="button" onClick={() => (setError(""), setProjectDialog("edit"))}><Icon name="Edit" /> Edit project</button><button className={styles.danger} type="button" onClick={deleteProject}><Icon name="Delete" /> Delete project</button></>}
+              {canAddTask && <button className={styles.primary} type="button" onClick={() => (setError(""), setProjectDialog("task"))}><Icon name="Plus" /> New task</button>}
             </div>
           </header>
           {project ? <>
             <div className={styles.projectOverview}>
               <div><div className={styles.projectBreadcrumb}>{clients.find((client) => client._id === project.client)?.name || "Client"}</div>
                 <h2>{project.name}</h2>{project.description && <p>{project.description}</p>}
+                {!manages && <p>{canAddTask ? "You can add tasks for this team. Contact the project manager to edit or delete tasks." :
+                  "Need to create tasks? Ask an administrator for task creation access in People."}</p>}
                 <div className={styles.projectDates}><span className={styles.status} data-status={project.state || "Active"}>{project.state || "Active"}</span><span>{project.start || "Unscheduled"} · Due {project.deadline}</span></div>
               </div>
               <div className={styles.projectPeople}>
@@ -813,7 +818,7 @@ export default function Workspace() {
                 <Icon name="Messages" /> <span>Project chat</span>{messageState.conversations["project:" + project._id] > 0 && <span className={styles.chatUnreadBadge}>{messageState.conversations["project:" + project._id]}</span>}
               </button>
             </div>
-          </> : <div className={styles.emptyProject}><h2>No projects available</h2><p>{access.projects ? "Create a client and project to get started." : "Projects assigned to you will appear here."}</p></div>}
+          </> : <div className={styles.emptyProject}><h2>No projects available</h2><p>{access.projects ? "Select New project to choose a client or add one." : access.createTasks ? "Ask the project manager to add you to a project before creating tasks." : "Projects assigned to you will appear here."}</p></div>}
         </section>}
         {tab === "Time" && <>
           <Panel title="Task timer">{timer ? <>
@@ -979,8 +984,8 @@ export default function Workspace() {
         </>}
       </fieldset>
     </main>
-    {["client", "project"].includes(projectDialog) && <ProjectSetup
-      clients={clients.filter((item) => access.accounts || item.owner === me.id)}
+    {access.projects && ["client", "project"].includes(projectDialog) && <ProjectSetup
+      clients={clients}
       newClient={projectDialog === "client"} submit={submit} busy={busy} error={error}
       clearError={() => setError("")} close={() => { setProjectDialog(""); setError(""); }}>
       {(client) => <ProjectForm client={client} employeeOptions={employeeOptions} managerOptions={access.managedTeam && me.role !== "project-manager" && !access.accounts ? [[me.id, me.name]] : managerOptions} me={me} submit={async (values) => {
@@ -989,12 +994,12 @@ export default function Workspace() {
         return saved;
       }} />}
     </ProjectSetup>}
-    {["edit", "task"].includes(projectDialog) && <ProjectDialog title={projectDialog === "edit" ? "Edit project" : "Assign task"} close={() => setProjectDialog("")} wide>
+    {((projectDialog === "edit" && manages) || (projectDialog === "task" && canAddTask)) && <ProjectDialog title={projectDialog === "edit" ? "Edit project" : "Assign task"} close={() => setProjectDialog("")} wide>
       {error && <p className={styles.alert} role="alert">{error}</p>}
       {projectDialog === "edit" && project && <ProjectForm project={project} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
         const saved = await submit(values); if (saved) setProjectDialog(""); return saved;
       }} />}
-      {projectDialog === "task" && project && <TaskForm project={project} projectMembers={projectMembers} submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} />}
+      {projectDialog === "task" && project && <TaskForm key={project._id} project={project} projectMembers={projectMembers} submit={async (values) => { const saved = await submit(values); if (saved) setProjectDialog(""); return saved; }} />}
     </ProjectDialog>}
     {revisionTask && <ProjectDialog title="Request changes" close={() => setRevisionTask(null)}>
       <p className={styles.muted}>Send specific feedback to the assignees of <strong>{revisionTask.name}</strong>.</p>

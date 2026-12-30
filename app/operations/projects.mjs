@@ -7,6 +7,24 @@ export function teamIds(project) {
   return [...new Set([...(project?.members || []), project?.manager].filter(Boolean))];
 }
 
+// A delegation permits creation, not editing, deletion, or review.
+export function managesProject(project, actor) {
+  return Boolean(project && !project.deletedAt && actor.id && (actor.access.accounts || project.manager === actor.id));
+}
+
+export function canCreateTask(project, actor) {
+  if (!actor.id || !project || project.deletedAt) return false;
+  return managesProject(project, actor) || (actor.access.createTasks === true &&
+    Array.isArray(project.members) && project.members.includes(actor.id));
+}
+
+// Use only an active, in-scope project as evidence of an existing client relationship.
+export async function canStartProjectFor(client, actor, hasClientProject) {
+  if (!client || !actor.id || !actor.access.projects) return false;
+  if (actor.access.accounts || client.owner === actor.id) return true;
+  return Boolean(await hasClientProject(client._id));
+}
+
 export function assignmentIds(value, fallback, max = 50) {
   const ids = Array.isArray(value) ? value : fallback ? [fallback] : [];
   if (ids.length > max || ids.some((id) => typeof id !== "string" || !id.trim() || id.length > 160)) return null;
