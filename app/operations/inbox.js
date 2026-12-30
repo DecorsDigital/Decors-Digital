@@ -1,3 +1,4 @@
+import { noticeScope } from "./announcements.mjs";
 import { createHash } from "node:crypto";
 import { projectEventFilter } from "./projects.mjs";
 import { messageWasRead } from "./messaging.mjs";
@@ -44,7 +45,7 @@ export async function workspaceInbox(actor, ops) {
     actor.users.find({ workspaceAccount: true, isActive: true, ...detailFilter },
       { projection: { name: 1, detailReview: 1 } }).limit(100).toArray(),
     recent(ops.payroll, { user: actor.id, delivery: "Sent" }, "sentAt"),
-    recent(ops.announcements, {}),
+    recent(ops.announcements, noticeScope(actor)),
     recent(ops.project_events, projectEventFilter(actor, scope.find((clause) => clause.channel === "project").room.$in)),
   ]);
   const detailEvents = detailAccounts.flatMap((person) => ["username", "profile", "bank"].flatMap((section) => {

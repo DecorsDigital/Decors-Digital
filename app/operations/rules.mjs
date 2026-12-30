@@ -1,4 +1,4 @@
-export const roles = ["admin", "hr", "finance", "project-manager", "office-operator", "employee"];
+export const roles = ["admin", "hr", "finance", "project-manager", "social-media-manager", "office-operator", "employee"];
 export const statuses = ["Backlog", "To Do", "In Progress", "In Review", "Changes Requested", "In Revision", "Completed"];
 export const requestTypes = ["Leave", "WFH", "Overtime", "Attendance correction", "Equipment", "Advance", "Reimbursement", "Document", "Requisition"];
 export const datedRequestTypes = ["Leave", "WFH", "Overtime"];
@@ -18,9 +18,16 @@ export function permissions(role, mealManager) {
     people: role === "admin" || role === "hr",
     payroll: ["admin", "hr", "finance"].includes(role),
     pay: ["admin", "finance"].includes(role),
-    projects: ["admin", "project-manager"].includes(role),
+    projects: ["admin", "project-manager", "social-media-manager"].includes(role),
     finance: role === "admin",
   };
+}
+
+// Only trusted account fields can confer additional access, never job titles.
+export function workspacePermissions(role, profile) {
+  const base = permissions(role, profile.mealManager);
+  return { ...base, projects: base.projects || profile.projectTools === true,
+    teamReport: base.people || profile.teamReport === true, managedTeam: ["project-manager", "social-media-manager"].includes(role) || profile.projectTools === true };
 }
 
 // Keep the update allowlisted, even if the request includes other account fields.
@@ -46,13 +53,12 @@ export function firstAttendanceCorrectionDay(today) {
 
 export function taskTransition(from, to, manages, assigned) {
   if (!statuses.includes(to) || from === to || from === "Completed") return false;
-  if (to === "Changes Requested" || to === "Completed") return manages && from === "In Review";
-  if (to === "In Revision") return (manages || assigned) && from === "Changes Requested";
-  if (manages) return from !== "Changes Requested" || to === "In Revision";
-  return assigned && (
-    (["Backlog", "To Do"].includes(from) && to === "In Progress") ||
-    (["In Progress", "In Revision"].includes(from) && to === "In Review")
-  );
+  if (!statuses.includes(from) || !(manages || assigned)) return false;
+  if (to === "Changes Requested") return manages && from === "In Review";
+  if (to === "In Revision" || from === "Changes Requested") return from === "Changes Requested" && to === "In Revision";
+  // A reviewer approves from review. Assignees can finish their own cards directly.
+  if (to === "Completed") return assigned || (manages && from === "In Review");
+  return true;
 }
 
 export function payrollTransition(from, to, access) {

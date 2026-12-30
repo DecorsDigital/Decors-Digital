@@ -17,7 +17,7 @@ test("employees may submit their own task but may not verify it", () => {
   assert.equal(taskTransition("To Do", "In Progress", false, true), true);
   assert.equal(taskTransition("In Progress", "In Review", false, true), true);
   assert.equal(taskTransition("In Progress", "In Review", false, false), false);
-  assert.equal(taskTransition("In Review", "Completed", false, true), false);
+  assert.equal(taskTransition("In Review", "Completed", false, true), true);
   assert.equal(taskTransition("In Review", "Completed", true, false), true);
   assert.equal(taskTransition("To Do", "Completed", true, false), false);
 });

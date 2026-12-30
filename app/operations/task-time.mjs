@@ -1,3 +1,4 @@
+import { dhakaDate } from "./rules.mjs";
 import { assigneeIds } from "./projects.mjs";
 
 // Check after project access is established. The timer owner can always stop
@@ -7,6 +8,24 @@ export function timerBlockReason(task, actor, timer = null) {
   if (!actor.access.accounts && !assigneeIds(task).includes(actor.id)) return "Not assigned to you";
   if (timer && timer.task !== task._id) return "Another timer is running";
   return "";
+}
+
+// Called inside the completion transaction. Keep the session owner, not the
+// person who moved the card. Long-running sessions require manual review.
+export async function closeTaskTimers(ops, task, record, session) {
+  const timers = await ops.timers.find({ task: task._id, project: task.project }, { session }).toArray();
+  if (!timers.length) return;
+  const entries = timers.map(({ _id: user, startedAt, title }) => {
+    const stoppedAt = new Date(Math.max(+startedAt, +record.createdAt));
+    const duration = Math.max(1, Math.round((stoppedAt - startedAt) / 60000));
+    return {
+      _id: user + ":" + +startedAt, user, task: task._id, project: task.project, title: title || task.name,
+      day: dhakaDate(startedAt), duration, startedAt, stoppedAt, autoStopped: true, ...record,
+      ...(duration > 1440 ? { status: "Pending", detail: "Timer exceeded 24 hours before completion. Verify time." } : { status: "Tracked" }),
+    };
+  });
+  await ops.time_entries.insertMany(entries, { session });
+  await ops.timers.deleteMany({ task: task._id, project: task.project }, { session });
 }
 
 // A time entry is one session, never the cumulative value on the clock.

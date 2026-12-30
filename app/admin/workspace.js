@@ -5,6 +5,7 @@ import { assigneeIds, teamIds, matchesAssignees, taskReviewer, sortWorkspaceTask
 import { workspaceTabs, readWorkspaceLocation, workspaceLocationSearch } from "../operations/workspace-location.mjs";
 import { clockLabel, elapsedMs, timerBlockReason } from "../operations/task-time.mjs";
 import ProjectSetup from "./project-setup";
+import { AnnouncementComposer, Leaders, LeaveOverview, PayBreakdown, Policies, TeamStatus } from "./staff-hub";
 import HomeTasks from "./home-tasks";
 import KpiPanel, { TaskRatings } from "./kpi-panel";
 import { disableWorkspacePush } from "./push-client.mjs";
@@ -33,6 +34,8 @@ const attendanceTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Dhaka", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 const descriptions = {
+  Policies: "Read company rules, office hours and leave policies.",
+  Team: "Check attendance and open work across your team.",
   Home: "Track your work and see what needs your attention.",
   Time: "Track time on assigned tasks and review manual entries.",
   Attendance: "Check in, check out, and review recorded working hours.",
@@ -49,7 +52,7 @@ const descriptions = {
   Meals: "View the weekly menu and share daily meal feedback.",
   Profile: "Review your employee details and request changes.",
 };
-const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "office-operator": "Office Operator", employee: "Employee" };
+const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "social-media-manager": "Social media manager", "office-operator": "Office Operator", employee: "Employee" };
 
 export default function Workspace() {
   const [data, setData] = useState(null);
@@ -317,7 +320,7 @@ export default function Workspace() {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
       });
       if (!response.ok) throw new Error((await response.json()).message);
-      if (["payslip", "downloadAttachment", "attendanceReport", "annualPayrollReport"].includes(input.action)) {
+      if (["payslip", "staffPdf", "downloadAttachment", "attendanceReport", "annualPayrollReport"].includes(input.action)) {
         const blob = await response.blob();
         const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
           || input.filename || "report.pdf";
@@ -560,6 +563,7 @@ export default function Workspace() {
             {todayEntry && " · " + clock.format(new Date(todayEntry.checkIn)) + (todayEntry.checkOut ? " – " + clock.format(new Date(todayEntry.checkOut)) : "")}</p>{officeNetwork?.enabled && <p>{officeNetwork.allowed ? "Office network verified." : "Office network required for clock-in and clock-out."}</p>}</div></div>
           {!todayEntry?.checkOut && <button className={styles.primary} onClick={() => submit({ action: todayEntry ? "checkOut" : "checkIn" })}>{todayEntry ? "Check out" : "Check in"}<Icon name="Arrow" /></button>}
         </section>}
+        {tab === "Home" && <Leaders />}
         {tab === "Home" && <HomeTasks tasks={tasks} projects={projects} me={me} access={access}
           today={today} personName={personName} openTask={(task) => openProjectTarget(task.project, task._id)} />}
         {tab === "Attendance" && <>
@@ -607,7 +611,7 @@ export default function Workspace() {
           {access.people && <Panel title="Annual leave entitlement"><Form action="leaveEntitlement" submit={submit} label="Set entitlement">
             <Field name="user" label="Employee" options={employeeOptions} /><Field name="days" label="Days this calendar year" type="number" min="0" max="366" step="0.5" />
           </Form></Panel>}
-          <Panel title="Leave balance"><Rows items={balances} empty="No leave entitlement configured for this year." render={(item) => <div className={styles.row}><strong>{personName(item.user)}</strong><span>{(item.entitlement - item.used) / 100} days remaining</span></div>} /></Panel>
+          <LeaveOverview {...{ balances, access, activePeople, me, today, personName }} />
           <Panel title="New request"><Form action="request" submit={async (values) => {
             const saved = await submit(values);
             if (saved) setRequestType("");
@@ -642,16 +646,10 @@ export default function Workspace() {
           <Requisitions {...{ access, me, submit, busy, personName }} />
         </>}
         {tab === "Announcements" && <>
-          {access.accounts && <Panel title="New announcement"><Form action="publishAnnouncement" label="Publish and email employees" className={styles.settingsForm} submit={(values, form) => {
-            confirmAction("Publish announcement?", "This notice will appear in the portal and be emailed to active employees.", "Publish and send", async () => {
-              if (await submit(values)) form.reset();
-            });
-            return false;
-          }}>
-            <Field name="title" label="Subject" maxLength={140} /><label>Office notice<textarea name="body" required rows={6} maxLength={5000} /></label>
-          </Form></Panel>}
+          {access.accounts && <AnnouncementComposer {...{ activePeople, submit, confirmAction }} />}
           <Panel title="Office notices"><Rows items={more?.tab === tab ? more.value : []} empty={more?.tab === tab ? "No announcements yet." : "Loading announcements…"} render={(item) => <>
             <div className={styles.row}><strong>{item.title}</strong><span>{dhakaDateLabel(item.createdAt)}</span></div>
+            {item.audience?.length > 0 && <small>Private · {item.audience.map(personName).join(", ")}</small>}
             <p className={styles.message}>{item.body}</p>
             {access.accounts && <><p>{item.delivery.map((delivery) => delivery.count + " " + delivery.status.toLowerCase()).join(" · ") || "No email recipients"}</p>
               {item.delivery.some(({ status }) => status === "Pending") && <button onClick={() => submit({ action: "deliverAnnouncement", id: item._id })}>Continue email delivery</button>}
@@ -868,7 +866,7 @@ export default function Workspace() {
             const hasPdf = !item.invoiceDeletedAt && Boolean(item.generatedAt || item.invoiceNumber || item.delivery === "Sent");
             const bank = item.invoiceBank || (access.payroll ? banking.get(item.user) : null);
             return <><div className={styles.row}><strong>{item.employee} · {item.period}</strong><span className={styles.status} data-status={item.status}>{item.status}</span></div>
-              <p>Net pay {bdt.format(item.net / 100)}</p>
+              <PayBreakdown item={item} bdt={bdt} />
               {bank && <p>{bank.bankName} · account ending {bank.lastFour}</p>}
               {available && access.payroll && !hasPdf && !bank && <p>Banking details required before generating the invoice.</p>}
               {item.invoiceNumber && <p>Invoice {item.invoiceNumber}{item.invoiceDeletedAt ? " · PDF deleted" : ""}</p>}
@@ -913,6 +911,8 @@ export default function Workspace() {
           </nav>
           <Conversation key={thread} channel={channel} room={room} title={chatTitle} me={me} submit={submit} busy={busy} onRead={refreshMessageBadge} />
         </section>}
+        {tab === "Policies" && <Policies {...{ access, submit }} />}
+        {tab === "Team" && (access.teamReport || access.people || access.managedTeam) && <TeamStatus access={access} />}
         {tab === "People" && access.people && <PeoplePanel view={peopleView} setView={setPeopleView} {...{ people, access, me, submit, confirmAction, busy }} />}
         {tab === "Profile" && <>
           <Panel title="My profile">
@@ -983,7 +983,7 @@ export default function Workspace() {
       clients={clients.filter((item) => access.accounts || item.owner === me.id)}
       newClient={projectDialog === "client"} submit={submit} busy={busy} error={error}
       clearError={() => setError("")} close={() => { setProjectDialog(""); setError(""); }}>
-      {(client) => <ProjectForm client={client} employeeOptions={employeeOptions} managerOptions={managerOptions} me={me} submit={async (values) => {
+      {(client) => <ProjectForm client={client} employeeOptions={employeeOptions} managerOptions={access.managedTeam && me.role !== "project-manager" && !access.accounts ? [[me.id, me.name]] : managerOptions} me={me} submit={async (values) => {
         const saved = await submit(values);
         if (saved) setProjectDialog("");
         return saved;

@@ -1,12 +1,12 @@
 import { splitThread } from "./messaging.mjs";
 
-const publicTabs = ["Home", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Meals", "KPIs", "Rating"];
+const publicTabs = ["Home", "Attendance", "Requests", "Requisition", "Projects", "Time", "Payroll", "Messages", "Announcements", "Policies", "Meals", "KPIs", "Rating"];
 
 export function workspaceTabs(access = {}) {
-  return [...publicTabs, ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
+  return [...publicTabs, ...(access.teamReport || access.people || access.managedTeam ? ["Team"] : []), ...(access.people ? ["People"] : []), ...(access.accounts ? ["Settings"] : ["Profile"])];
 }
 
-const allTabs = [...publicTabs, "People", "Settings", "Profile"];
+const allTabs = [...publicTabs, "Team", "People", "Settings", "Profile"];
 const tabBySlug = new Map(allTabs.map((tab) => [tab.toLowerCase(), tab]));
 tabBySlug.set("overview", "Home");
 const id = (value) => typeof value === "string" && value.length <= 160 ? value.trim() : "";

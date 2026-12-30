@@ -1,5 +1,6 @@
 "use client";
 
+import { MonthlyTargets } from "./staff-hub";
 import { useCallback, useRef, useState } from "react";
 import { Icon } from "./workspace-ui";
 import { Stars } from "./feedback-panels";
@@ -179,7 +180,7 @@ export default function KpiPanel({ today, me, peopleAccess }) {
   const refresh = useCallback(async () => {
     const requestId = ++version.current;
     try {
-      const params = new URLSearchParams({ kpis: month, employee });
+      const params = new URLSearchParams({ kpis: month, employee, compare: "1" });
       const result = await request("?" + params);
       if (requestId === version.current) { setReport({ key, data: result }); setError(""); }
     } catch (failure) {
@@ -219,6 +220,8 @@ export default function KpiPanel({ today, me, peopleAccess }) {
     {notice && <p className={styles.feedbackDone} role="status"><Icon name="Check" /> {notice}</p>}
     {!month || month > current || month < "2000-01" ? <p>Select the current month or an earlier month.</p> :
     !data ? (!error && <p role="status">Loading monthly results…</p>) : <>
+      {data.previous && <MonthlyTargets key={key} report={data} current={current} user={employee || me.id} canEdit={peopleAccess}
+        submit={(values) => save("", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(values) }, "Monthly targets saved.")} />}
       <Summary quality={data.quality} delivery={data.delivery} />
       <section className={styles.panel}>
         <header className={s.nav}>

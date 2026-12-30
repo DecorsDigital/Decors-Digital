@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import styles from "./workspace.module.css";
 
 const icons = {
+  Policies: "M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5Q16 3 12 6v15",
+  Team: "M4 20v-2a6 6 0 0 1 12 0v2M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7M18 13q4 1 4 7",
   Meals: "M4 3v6a3 3 0 0 0 6 0V3 M7 3v18 M18 3c-4 2-4 8-4 10h4 M18 3v18",
   Calendar: "M4 5h16v16H4z M4 9h16 M8 3v4 M16 3v4 M8 13h2 M14 13h2 M8 17h2",
   Collaboration: "M3 12l5-5 5 3 3-3 5 5-8 8-4-2-2-3z M8 7l-3-3-4 4 3 4 M16 7l3-3 4 4-3 4",

@@ -120,6 +120,29 @@ export async function rateTask(actor, ops, scope, input, today) {
   }
 }
 
+async function targetComparison(ops, works, subject, month, current, today, mayPlan) {
+  const prior = new Date(Date.parse(month + "-01") - 86400000).toISOString().slice(0, 7);
+  const fields = { _id: 0, month: 1, objective: 1, count: 1, quality: 1, onTime: 1 };
+  const finished = (period) => ops.tasks.countDocuments({
+    ...active, status: "Completed", "delivery.assignees": subject,
+    "delivery.completed": { $gte: period + "-01", $lt: period + "-32" },
+  });
+  const [goals, completed, lastCount, lastWork, lastTasks] = await Promise.all([
+    ops.kpi_targets.find({ user: subject, ...(mayPlan
+      ? { $or: [{ month }, { month: { $gte: current } }] } : { month }) }, { projection: fields }).sort({ month: 1 }).toArray(),
+    finished(month), finished(prior),
+    works.find({ author: subject, month: prior }, { projection: { reviews: 1 } }).toArray(),
+    monthlyTasks(ops, subject, prior),
+  ]);
+  const previous = {
+    month: prior, completed: lastCount,
+    quality: qualitySummary(lastWork.map((work) => workResult({ ...work, files: [] }, subject))).score,
+    onTime: deliverySummary(lastTasks.rows, subject, prior, today, lastTasks.history).percent,
+  };
+  return { goal: goals.find((row) => row.month === month) || null, completed, previous,
+    plans: goals.filter((row) => row.month >= current) };
+}
+
 export async function kpiView(actor, ops, scope, query, today) {
   const current = today.slice(0, 7);
   const month = query.get("kpis") || current;
@@ -133,10 +156,12 @@ export async function kpiView(actor, ops, scope, query, today) {
   requireKpi(mine || directory.some((p) => p._id === subject), "Employee unavailable.", 404);
 
   const works = submissions(actor);
-  const [projects, submitted, deadlines] = await Promise.all([
+  const [projects, submitted, deadlines, comparison] = await Promise.all([
+
     ops.projects.find(scope, { projection: { name: 1, manager: 1 } }).toArray(),
     works.find({ author: subject, month }).sort({ createdAt: -1 }).toArray(),
     monthlyTasks(ops, subject, month),
+    query.has("compare") ? targetComparison(ops, works, subject, month, current, today, actor.access.people) : null,
   ]);
   const names = new Map(projects.map((row) => [row._id, row.name]));
   const monthStart = month + "-01";
@@ -164,7 +189,7 @@ export async function kpiView(actor, ops, scope, query, today) {
   const saved = new Set(submitted.map((sample) => sample.task));
   own.push(...rows.filter((row) => row.own && !saved.has(row.task)));
   return {
-    month, mine, eligible, directory, quality: qualitySummary(own), work: own,
+    ...comparison, month, mine, eligible, directory, quality: qualitySummary(own), work: own,
     delivery: deliverySummary(deadlines.rows, subject, month, today, history),
     queue: rows.filter((row) => !row.own),
   };

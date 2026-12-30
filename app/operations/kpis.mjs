@@ -36,7 +36,7 @@ export function qualitySummary(items) {
 export function deliveryUpdate(task, status, today) {
   if (status === "In Review") return { reviewDay: today };
   if (status === "Completed") return { delivery: {
-    deadline: task.deadline, assignees: assigneeIds(task), completed: today, submitted: task.reviewDay || null,
+    deadline: task.deadline, assignees: assigneeIds(task), completed: today, submitted: task.status === "In Review" ? task.reviewDay || null : today,
   } };
   return {};
 }

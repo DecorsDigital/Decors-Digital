@@ -1,5 +1,6 @@
 "use client";
 
+import { EmploymentRecord } from "./staff-hub";
 import { useState } from "react";
 import { Icon } from "./workspace-ui";
 import { Panel, Expandable, Rows, Field, Form } from "./workspace-forms";
@@ -10,7 +11,7 @@ import DepartmentFields from "./department-fields";
 import styles from "./workspace.module.css";
 import s from "./staff.module.css";
 
-const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "office-operator": "Office Operator", employee: "Employee" };
+const roleNames = { admin: "Super admin", hr: "HR manager", finance: "Finance manager", "project-manager": "Project manager", "social-media-manager": "Social media manager", "office-operator": "Office Operator", employee: "Employee" };
 const labels = { username: "Username", name: "Full name", phone: "Phone", department: "Primary department", departments: "Departments", designation: "Role", additionalDesignation: "Second role", joined: "Joining date", address: "Address", emergencyContact: "Emergency contact" };
 const show = (value) => Array.isArray(value) ? value.join(", ") : value || "Not set";
 const accountState = (person) => person.registrationStatus === "declined" ? "Declined" : person.isActive ? "Active" : "Inactive";
@@ -94,11 +95,25 @@ export default function PeoplePanel({ view, setView, people, access, me, submit,
           </summary>
           <div className={s.manage}>
             <p>{roleNames[person.workspaceRole]}{access.accounts && hasMealAccess(person.workspaceRole, person.mealManager) && " · Meal manager"} · Joined {person.joined || "date not set"}{person.username && " · Login: " + person.username}</p>
+            {access.people && person.isActive && <EmploymentRecord person={person} submit={submit} />}
             {access.people && person.isActive && person._id !== me.id && person.detailReview?.profile?.status !== "Pending" && <Expandable title="Roles and departments">
               <Form action="setDesignation" keepValues submit={(values) => submit({ ...values, id: person._id })} label="Save assignments">
                 <DepartmentFields key={JSON.stringify([person.designation, person.additionalDesignation, ...staffDepartments(person)])} person={person} />
               </Form>
               <p>Assigned designers and video editors receive task ratings for their work quality KPI. This does not change workspace permissions.</p>
+            </Expandable>}
+            {access.accounts && person.isActive && <Expandable title="Additional access">
+              <p>Give access without changing the employee’s role or department.</p>
+              {![ "project-manager", "social-media-manager" ].includes(person.workspaceRole) && <button type="button" disabled={busy}
+                onClick={() => confirmAction(person.projectTools ? "Remove project creation?" : "Grant project creation?",
+                  person.name + (person.projectTools ? " will no longer be able to create clients and projects. Existing project assignments remain." : " can create clients and projects, and manage tasks on projects they lead."),
+                  person.projectTools ? "Remove access" : "Grant access", () => submit({ action: "setStaffAccess", id: person._id, permission: "projectTools", enabled: !person.projectTools }))}>
+                {person.projectTools ? "Revoke project creation" : "Grant project creation"}</button>}
+              {person.workspaceRole !== "hr" && <button type="button" disabled={busy}
+                onClick={() => confirmAction(person.teamReport ? "Remove company team report?" : "Grant company team report?",
+                  person.name + (person.teamReport ? " will lose the company-wide view." : " will see company-wide attendance status and task counts, not employee records or payroll."),
+                  person.teamReport ? "Remove access" : "Grant access", () => submit({ action: "setStaffAccess", id: person._id, permission: "teamReport", enabled: !person.teamReport }))}>
+                {person.teamReport ? "Revoke company team report" : "Grant company team report"}</button>}
             </Expandable>}
             {access.accounts && person.isActive && <Expandable title="Update employee ID"><Form action="setEmployeeId" keepValues submit={(values) => submit({ ...values, user: person._id })} label="Save employee ID">
               <Field name="employeeId" label="Employee ID" defaultValue={person.employeeId} pattern="[A-Za-z0-9][A-Za-z0-9-]*" maxLength={40} />
