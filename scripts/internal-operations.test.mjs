@@ -161,7 +161,9 @@ test("a username review request builds an inbox event without duplicate announce
   let messageFilter;
   const ops = { attendance: collection(), requests: collection(), time_entries: collection(),
     messages: { find(filter) { messageFilter = filter; return chain([{ _id: "msg", sender: "employee-1", senderName: "Employee",
-      channel: "project", room: "project-1", body: "Update", createdAt: now }]); } },
+      channel: "project", room: "project-1", body: "Update", createdAt: now },
+      { _id: "feedback", channel: "project", room: "project-1", sender: "employee-1", senderName: "Employee",
+        body: "Change request", important: true, createdAt: now }]); } },
     inbox: collection(), message_reads: collection(), payroll: collection(), announcements: collection([{ _id: "notice", title: "Office notice", createdAt: now }]),
     projects: collection([{ _id: "project-1", client: "client-1" }]), tasks: collection(),
     project_events: collection([{ _id: "assigned", user: "admin", project: "project-1", title: "New project assigned", detail: "Example", subject: "project:project-1", createdAt: now }]) };
@@ -169,6 +171,11 @@ test("a username review request builds an inbox event without duplicate announce
   assert.equal(rows.filter((item) => item.id.startsWith("details:")).length, 1);
   assert.equal(rows.filter((item) => item.id === "announcement:notice").length, 1);
   assert.equal(rows.find((item) => item.id === "message:msg").subject, "project:project-1");
+  assert.equal(rows.find((item) => item.id === "message:msg").important, false);
+  const highlighted = rows.find((item) => item.id === "message:feedback");
+  assert.equal(highlighted.important, true);
+  assert.equal(highlighted.highlighted, true);
+  assert.match(highlighted.title, /^Important/);
   assert.equal(rows.find((item) => item.id === "project-event:assigned").subject, "project:project-1");
   assert.ok(messageFilter.$or.some((clause) => clause.participants === "admin"));
   assert.ok(messageFilter.$or.some((clause) => clause.channel === "project" && clause.room.$in.includes("project-1")));

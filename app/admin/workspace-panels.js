@@ -130,7 +130,11 @@ export function WorkspaceInbox({ onNavigate, activeThread, userId }) {
     if (!("Notification" in window) || !window.isSecureContext) throw new Error("Desktop notifications require a supported browser and a secure connection.");
     // Native notifications intentionally contain no message body or confidential information.
     const title = test ? "Decor's OS notifications" : "Decor's OS";
-    const body = test ? "Desktop notifications are working." : item.tab === "Messages" ? (item.important ? "You have a new mention." : item.subject?.startsWith("direct:") ? "You have a new direct message." : "You have a new message.") : "You have a new workspace notification.";
+    const body = test ? "Desktop notifications are working."
+      : item.tab !== "Messages" ? "You have a new workspace notification."
+      : item.highlighted ? "You have a new important message."
+      : item.important ? "You have a new mention."
+      : item.subject?.startsWith("direct:") ? "You have a new direct message." : "You have a new message.";
     const options = { body, icon: "/assets/images/logos/decors-os.webp", tag: test ? "decors-notification-test" : "decors:" + item.id, silent: false, data: { id: item.id } };
     const getRegistration = async () => {
       if (!("serviceWorker" in navigator)) throw new Error("Persistent notifications are unsupported.");
@@ -450,8 +454,10 @@ function renderMentionText(message) {
 }
 
 export function Conversation({ channel, room, title, me, submit, busy, compact = false, popup = false, onRead }) {
-  const path = "?" + new URLSearchParams({ channel, room });
-  const { rows, error, loading, refresh } = useLiveFeed(path, 4000, onRead);
+  const [importantOnly, setImportantOnly] = useState(false);
+  const [important, setImportant] = useState(false);
+  const path = "?" + new URLSearchParams({ channel, room }) + (importantOnly ? "&important=1" : "");
+  const { rows, error, loading, refresh } = useLiveFeed(path, 4000, importantOnly ? undefined : onRead);
   const [body, setBody] = useState("");
   const [file, setFile] = useState(null);
   const [candidates, setCandidates] = useState([]);
@@ -516,29 +522,46 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
       }
       attachment = { name: file.name.replace(/[^a-zA-Z0-9 ._()-]/g, "_"), data: btoa(binary) };
     }
-    const sent = await submit({ action: "message", body, mentionIds, ...(attachment ? { attachment } : {}),
+    const sent = await submit({ action: "message", body, mentionIds, important, ...(attachment ? { attachment } : {}),
       ...(channel === "direct" ? { recipient: room } : { channel, room }) });
+    // Return to the full thread so ordinary replies are never hidden after sending.
     if (sent) {
       setBody(""); setMentionIds([]); setMentionQuery(null);
+      setImportant(false); setImportantOnly(false);
       setFile(null);
       if (fileInput.current) fileInput.current.value = "";
       follow.current = true;
-      await refresh();
+      if (!importantOnly) await refresh();
       notifyWorkspaceChanged();
     }
     } finally { sending.current = false; }
   }
 
   return <section className={styles.conversation} data-compact={compact} data-popup={popup} aria-label={title}>
-    {!popup && <header className={styles.conversationHeader}><Icon name="Messages" /><h2>{title}</h2></header>}
+    <header className={styles.conversationHeader}>
+      {!popup && <><Icon name="Messages" /><h2>{title}</h2></>}
+      {popup && <strong>{importantOnly ? "Important messages" : "All messages"}</strong>}
+      <button type="button" className={styles.importanceToggle} aria-pressed={importantOnly}
+        aria-label={importantOnly ? "Show all messages" : "Show only important messages"}
+        title={importantOnly ? "Show all messages" : "Show only important messages"}
+        onClick={() => { follow.current = true; setImportantOnly(!importantOnly); }}>
+        <Icon name="Flag" />{importantOnly ? "Show all" : "Important"}
+      </button>
+    </header>
     {error && <p className={styles.conversationError} role="alert">{error} <button onClick={refresh}>Retry</button></p>}
     <div ref={history} className={styles.conversationHistory} tabIndex={0} aria-label="Message history"
       onScroll={(event) => { const box = event.currentTarget; follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60; }}>
       {loading && <p role="status">Loading conversation…</p>}
-      {!loading && !rows.length && !error && <div className={styles.conversationEmpty}><Icon name="Messages" /><strong>No messages yet</strong><p>{compact ? "Add an update or ask a question about this task." : "Start the conversation with a message or an attachment."}</p></div>}
-      {[...rows].reverse().map((message) => <article key={message._id} className={styles.chatMessage} data-own={message.sender === me.id}>
+      {!loading && !rows.length && !error && <div className={styles.conversationEmpty}>
+        <Icon name={importantOnly ? "Flag" : "Messages"} />
+        <strong>{importantOnly ? "No important messages yet" : "No messages yet"}</strong>
+        <p>{importantOnly ? "Mark your message as important to highlight it for everyone here."
+          : compact ? "Add an update or ask a question about this task." : "Start the conversation with a message or an attachment."}</p>
+      </div>}
+      {[...rows].reverse().map((message) => <article key={message._id} className={styles.chatMessage} data-own={message.sender === me.id} data-important={message.important === true}>
         <span className={styles.avatar} aria-hidden="true">{message.senderName?.slice(0, 1).toUpperCase() || "?"}</span>
         <div><div className={styles.chatMeta}><strong>{message.sender === me.id ? "You" : message.senderName}</strong>
+          {message.important === true && <span className={styles.importantLabel}><Icon name="Flag" />Important</span>}
           <time dateTime={message.createdAt}>{timestamp.format(new Date(message.createdAt))}</time></div>
           {message.body && <p>{renderMentionText(message)}</p>}
           {message.attachment && <div className={styles.attachmentCard}>
@@ -548,11 +571,11 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
             <button type="button" title={"Download " + message.attachment.name} aria-label={"Download " + message.attachment.name}
               onClick={() => submit({ action: "downloadAttachment", id: message._id, filename: message.attachment.name })}><Icon name="Download" /></button>
           </div>}
-          <MessageReactions message={message} channel={channel} room={room} refresh={refresh} />
+          <MessageReactions message={message} own={message.sender === me.id} channel={channel} room={room} refresh={refresh} />
         </div>
       </article>)}
     </div>
-    <form className={styles.composer} onSubmit={send}>
+    <form className={styles.composer} data-important={important} onSubmit={send}>
       <div className={styles.mentionComposer}>
       {options.length > 0 && <div className={styles.mentionPicker} role="listbox" aria-label="Mention teammates">{options.map((person, index) => <button key={person._id} type="button" role="option" aria-selected={index === mentionIndex} onPointerDown={(event) => event.preventDefault()} onClick={() => selectMention(person)}><span className={styles.avatar}>{person._id === "all" ? <Icon name="People" /> : person.name.slice(0, 1).toUpperCase()}</span><span><strong>{person._id === "all" ? "@all" : person.name}</strong>{person.description && <small>{person.description}</small>}</span></button>)}</div>}
       <textarea ref={composerInput} aria-label={compact ? "Write a task comment" : "Write a message"} placeholder={compact ? "Write a comment…" : "Write a message…"}
@@ -571,6 +594,9 @@ export function Conversation({ channel, room, title, me, submit, busy, compact =
         <input ref={fileInput} type="file" hidden tabIndex={-1} accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" onChange={(event) => setFile(event.target.files[0] || null)} />
         <button type="button" onClick={beginMention} title="Mention a teammate" aria-label="Mention a teammate"><Icon name="Mention" /></button>
         <button type="button" onClick={() => fileInput.current.click()} title="Attach file, up to 1 MB" aria-label="Attach file"><Icon name="Attachment" /></button>
+        <button type="button" className={styles.importanceToggle} aria-pressed={important} disabled={busy}
+          aria-label="Mark outgoing message as important" title="Highlight this message for everyone in this conversation"
+          onClick={() => setImportant(!important)}><Icon name="Flag" />Important</button>
         {file && <button type="button" className={styles.fileChip} title="Remove attachment" onClick={() => { setFile(null); fileInput.current.value = ""; }}>{file.name} ×</button>}
         <button className={styles.primary} type="submit" disabled={busy || (!body.trim() && !file)}>{compact ? "Comment" : "Send"} <Icon name="Arrow" /></button>
       </div>

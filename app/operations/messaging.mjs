@@ -46,3 +46,25 @@ export async function unreadConversations(actorId, ops, scope, marks) {
   ]).toArray();
   return grouped.filter((row) => row._id.channel === "team" || typeof row._id.room === "string");
 }
+
+// Apply the room scope before narrowing history. A filtered view must not
+// advance the conversation's read cursor past unseen, ordinary messages.
+export async function conversationPage(ops, scope, user, channel, room, importantOnly) {
+  const filter = importantOnly ? { ...scope, important: true } : scope;
+  const rows = await ops.messages.find(filter, { projection: { "attachment.data": 0 } })
+    .sort({ createdAt: -1, _id: -1 }).limit(150).toArray();
+  if (!importantOnly && rows[0]?.createdAt) {
+    const mark = readMark(user, channel, room, rows[0].createdAt).updateOne;
+    await ops.message_reads.updateOne(mark.filter, mark.update, { upsert: true });
+  }
+  return rows;
+}
+
+// Only the author can change a shared highlight. Do not touch createdAt,
+// read marks, attachments or reactions when marking an existing message.
+export async function setMessageImportance(messages, scope, sender, id, important) {
+  if (typeof important !== "boolean") return false;
+  const result = await messages.updateOne({ ...scope, _id: id, sender },
+    important ? { $set: { important: true } } : { $unset: { important: "" } });
+  return Boolean(result.matchedCount);
+}

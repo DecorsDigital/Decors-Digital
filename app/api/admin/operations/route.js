@@ -6,7 +6,7 @@ import { KpiError, getWorkFile, kpiView, rateTask, taskRatings } from "../../../
 import { deliveryUpdate } from "../../../operations/kpis.mjs";
 import { AttendanceCorrectionError, attendanceRevision, correctionDay, correctionRequestFilter, manualAttendanceTimes, saveCorrection } from "../../../operations/attendance-correction.mjs";
 import { feedbackCategories, feedbackPeriod, feedbackSubmitted, isMealDay, menuDays, validScore, weekStart, mentionRecipients, mealManagementFeedback } from "../../../operations/feedback.mjs";
-import { readMark, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
+import { conversationPage, readMark, setMessageImportance, splitThread, threadKey, unreadConversations } from "../../../operations/messaging.mjs";
 import { attachmentPreviewType } from "../../../operations/attachment-preview.mjs";
 import { duplicateUsername, normalizeUsername, usernameAvailable, usernameHelp } from "../../../operations/username.mjs";
 import { reportPdf } from "../../../operations/report-pdf";
@@ -202,11 +202,7 @@ async function conversationHistory(actor, ops, query) {
   const channel = query.get("channel");
   const room = channel === "team" ? "" : query.get("room");
   const filter = await conversationFilter(actor, ops, channel, room);
-  const rows = await ops.messages.find(filter, { projection: { "attachment.data": 0 } }).sort({ createdAt: -1, _id: -1 }).limit(150).toArray();
-  if (rows[0]?.createdAt) {
-    await ops.message_reads.updateOne({ _id: JSON.stringify([actor.id, channel, room]) },
-      { $max: { through: rows[0].createdAt }, $setOnInsert: { user: actor.id, channel, room } }, { upsert: true });
-  }
+  const rows = await conversationPage(ops, filter, actor.id, channel, room, query.get("important") === "1");
   return rows.map((row) => messageView(row, actor.id));
 }
 
@@ -1127,6 +1123,12 @@ async function mutate(request, actor) {
         "Cache-Control": "private, no-store",
       } });
     }
+    case "setMessageImportance": {
+      const filter = await conversationFilter(actor, ops, field(input.channel), input.room);
+      check(typeof input.important === "boolean", "Choose a valid importance setting.", 400);
+      check(await setMessageImportance(ops.messages, filter, id, key(), input.important), "Only your own messages in this conversation can be changed.", 404);
+      break;
+    }
     case "reactMessage": {
       const filter = await conversationFilter(actor, ops, field(input.channel), input.room);
       const change = reactionUpdate(id, input.reaction);
@@ -1148,7 +1150,9 @@ async function mutate(request, actor) {
           "Attach a PDF, image, TXT, or CSV file up to 1 MB.", 400);
         attachment = { name, data: encoded };
       }
+      check(input.important === undefined || typeof input.important === "boolean", "Choose a valid importance setting.", 400);
       const message = { _id: randomUUID(), sender: id, senderName: actor.name,
+        ...(input.important === true ? { important: true } : {}),
         body: attachment && !input.body?.trim() ? "" : field(input.body, 4000), ...(attachment ? { attachment } : {}), ...record };
       if (room) {
         const mentions = message.body.includes("@") ? mentionRecipients(message.body, input.mentionIds, await mentionCandidates(actor, ops, input.channel, input.room), input.channel) : { all: false, recipients: [] };

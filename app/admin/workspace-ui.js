@@ -7,6 +7,7 @@ const icons = {
   Meals: "M4 3v6a3 3 0 0 0 6 0V3 M7 3v18 M18 3c-4 2-4 8-4 10h4 M18 3v18",
   Calendar: "M4 5h16v16H4z M4 9h16 M8 3v4 M16 3v4 M8 13h2 M14 13h2 M8 17h2",
   Collaboration: "M3 12l5-5 5 3 3-3 5 5-8 8-4-2-2-3z M8 7l-3-3-4 4 3 4 M16 7l3-3 4 4-3 4",
+  Flag: "M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0",
   Mention: "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0v2a2 2 0 0 0 4 0v-2a7 7 0 1 0-3 6",
   Desktop: "M3 4h18v12H3z M8 21h8 M12 16v5",
   Sound: "M4 9h4l5-4v14l-5-4H4z M16 9a4 4 0 0 1 0 6 M19 6a8 8 0 0 1 0 12",
